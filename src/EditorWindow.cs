@@ -108,6 +108,8 @@ namespace Madobe {
             if (name == "redraw") Post(() => grid.Redraw(args));
             else if (name == "madobe_ime_in_cmdline" && args.Length == 1 && args[0] is bool)
                 Post(() => grid.SetImeInCommandLine((bool)args[0]));
+            else if (name == "madobe_restore_ime_in_insert" && args.Length == 1 && args[0] is bool)
+                Post(() => grid.RestoreImeInInsert = (bool)args[0]);
             else if (name == "madobe_ime_cursor_colors" && args.Length == 2)
                 Post(() => grid.SetCursorColors(args[0],args[1]));
             else if (name == "madobe_title_background_color" && args.Length == 1)

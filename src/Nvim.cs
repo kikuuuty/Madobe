@@ -189,6 +189,9 @@ namespace Madobe {
             const string readConfig = @"local channel, embedded = ...
               local function configure()
                 vim.rpcnotify(channel, 'madobe_ime_in_cmdline', vim.g.madobe_ime_in_cmdline ~= false)
+                if vim.g.madobe_restore_ime_in_insert == true then
+                    vim.rpcnotify(channel, 'madobe_restore_ime_in_insert', true)
+                end
                 local keys = {'madobe_title_background_color', 'madobe_nerd_font', 'madobe_ligatures'}
                 local watcher = 'MadobeConfigChanged'..channel
                 vim.cmd(string.format([[

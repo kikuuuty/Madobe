@@ -1081,6 +1081,24 @@ namespace Madobe {
             }
         }
 
+        static void InsertImeConfigNotifications(Nvim server,string pipe) {
+            foreach (string setting in new[]{"true","false","nil"}) {
+                Eval(server,"vim.g.madobe_restore_ime_in_insert = "+setting);
+                using (var client = new Nvim()) {
+                    int received = 0;
+                    client.Notification += (name,args) => {
+                        if (name == "madobe_restore_ime_in_insert") Interlocked.Increment(ref received);
+                    };
+                    client.Connect(pipe).GetAwaiter().GetResult();
+                    // AttachUi awaits the configuration RPC, so earlier notifications have been delivered.
+                    client.AttachUi(80,24).GetAwaiter().GetResult();
+                    int expected = setting == "true" ? 1 : 0;
+                    Check(Volatile.Read(ref received) == expected,"send "+expected+" Insert IME configuration notifications for "+setting);
+                    client.DetachUi().GetAwaiter().GetResult();
+                }
+            }
+        }
+
         static void AttachToServer(string dir) {
             string pipe = @"\\.\pipe\madobe-接続-"+Guid.NewGuid().ToString("N");
             string state = Path.Combine(dir,"attached-window.txt");
@@ -1088,6 +1106,7 @@ namespace Madobe {
                 server.Start(dir,"--headless","--clean","--listen",pipe);
                 Until(() => (bool)Eval(server,"return vim.v.vim_did_enter==1"),"start an independent headless Neovim");
                 Check(pipe == (string)Eval(server,"return vim.v.servername"),"connect using the published Windows pipe address");
+                InsertImeConfigNotifications(server,pipe);
                 string tcp = (string)Eval(server,@"vim.api.nvim_set_current_line('未保存')
                     vim.cmd('split')
                     vim.keymap.set('n','<X1Mouse>','custom')
@@ -1228,6 +1247,7 @@ namespace Madobe {
         static void ImeModeChanges(EditorGrid grid) {
             SetFocus(grid.Handle);
             var n = grid.Engine;
+            Check(!grid.RestoreImeInInsert,"default to direct input on every Insert");
             Eval(n,"vim.o.guicursor=''; vim.keymap.set('i','jj','<Esc>',{buffer=true})");
             Check(grid.ImeMode == ImeMode.Disable && !NativeImeOpen(grid,true),"prevent IME activation in Normal mode");
             ExpectImeMode(grid,"i","i",true,"unlock IME in Insert even with guicursor unset");
@@ -1259,6 +1279,37 @@ namespace Madobe {
             ExpectImeMode(grid,"","t",true,"allow IME in terminal input");
             ExpectImeMode(grid,"<C-\\><C-n>","n",false,"lock IME in terminal Normal mode");
             Rpc(n,"nvim_command","enew");
+        }
+
+        static void RestoreInsertIme(EditorGrid grid) {
+            SetFocus(grid.Handle);
+            Check(grid.RestoreImeInInsert,"enable Insert IME restoration from init.lua");
+            Eval(grid.Engine,"vim.api.nvim_buf_set_lines(0,0,-1,false,{'one','two'})");
+            ExpectImeMode(grid,"i","i",true,"enter Insert with restoration enabled");
+            Check(!NativeImeOpen(grid),"start the first Insert in direct input");
+            bool japanese = HasJapaneseInputContext();
+            if (japanese) {
+                ImeContext.SetImeStatus(ImeMode.Katakana,grid.Handle);
+                Check(ImeContext.GetImeMode(grid.Handle) == ImeMode.Katakana,"select full-width Katakana in Insert");
+            }
+            ExpectImeMode(grid,"<Esc>","n",false,"leave Insert with restoration enabled");
+            Check(!NativeImeOpen(grid,true),"lock the IME in Normal while remembering the Insert mode");
+            ExpectImeMode(grid,"jA","i",true,"resume Insert on the next line");
+            Check(Convert.ToInt32(Eval(grid.Engine,"return vim.fn.line('.')")) == 2,"move down in Normal before appending");
+            if (japanese) Check(ImeContext.GetImeMode(grid.Handle) == ImeMode.Katakana,"resume Katakana input after Esc, j, A");
+            ExpectImeMode(grid,"<Esc>","n",false,"leave Insert before replacing");
+            ExpectImeMode(grid,"R","R",true,"enter Replace directly from Normal");
+            if (japanese) Check(ImeContext.GetImeMode(grid.Handle) == ImeMode.Katakana,"restore Katakana in Replace");
+            ExpectImeMode(grid,"<C-r>=","c",false,"honor the command-line IME setting from init.lua");
+            ExpectImeMode(grid,"<Esc>","R",true,"return from the expression prompt to Replace");
+            if (japanese) {
+                Check(ImeContext.GetImeMode(grid.Handle) == ImeMode.Katakana,"retain the saved mode across the expression prompt");
+                Check(!NativeImeOpen(grid,false),"turn the IME off in Replace");
+            }
+            ExpectImeMode(grid,"<Esc>","n",false,"leave Replace in direct input");
+            ExpectImeMode(grid,"A","i",true,"reenter Insert at the end of the line");
+            Check(!NativeImeOpen(grid),"remember the most recent switch back to direct input");
+            ExpectImeMode(grid,"<Esc>","n",false,"finish the Insert IME restoration test");
         }
 
         static void MousePointer(EditorWindow frame,EditorGrid grid) {
@@ -1400,13 +1451,11 @@ namespace Madobe {
                 PumpUntil(() => frame.IsDisposed,"close the first window through Neovim");
             }
             File.AppendAllText(Path.Combine(dir,"CONFIG","madobe-smoke","lua","config","madobe_config.lua"),
-                "vim.g.madobe_ime_in_cmdline=false\n");
+                "vim.g.madobe_ime_in_cmdline=false\nvim.g.madobe_restore_ime_in_insert=true\n");
             using (var frame = new EditorWindow(Array.Empty<string>(),state)) {
                 var grid = ShowTestWindow(frame);
                 Check(frame.Bounds == normal && frame.WindowState == FormWindowState.Normal,"restore position and normal size on relaunch");
-                ExpectImeMode(grid,"i","i",true,"keep Insert enabled with command-line IME disabled");
-                ExpectImeMode(grid,"<C-r>=","c",false,"honor the command-line IME setting from init.lua");
-                ExpectImeMode(grid,"<Esc><Esc>","n",false,"leave the expression prompt");
+                RestoreInsertIme(grid);
                 frame.WindowState = FormWindowState.Maximized;
                 frame.WindowState = FormWindowState.Minimized;
                 grid.Engine.Notify("nvim_command","qa!");

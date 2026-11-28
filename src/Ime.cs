@@ -43,6 +43,8 @@ namespace Madobe {
         bool Composing;
         enum InputMode { Commands, Insert, CommandLine, Terminal }
         InputMode inputMode;
+        ImeMode savedInsertImeMode = ImeMode.Off;
+        internal bool RestoreImeInInsert { get; set; }
         bool imeInCommandLine = true, switchingIme;
         internal bool AcceptsIme { get { return !switchingIme && inputMode != InputMode.Commands
             && (inputMode != InputMode.CommandLine || imeInCommandLine); } }
@@ -67,8 +69,17 @@ namespace Madobe {
                 default: next = InputMode.Commands; break;
             }
             if (inputMode == next) return;
+            var preferred = ImeMode.Off;
+            if (RestoreImeInInsert) {
+                if (inputMode == InputMode.Insert) {
+                    // Read before WinForms closes the IME. An unfocused grid has only its cached mode.
+                    var current = Focused ? ImeContext.GetImeMode(Handle) : ImeMode;
+                    savedInsertImeMode = current == ImeMode.Inherit || current == ImeMode.NoControl || current == ImeMode.Disable
+                        ? ImeMode.Off : current;
+                } else if (next == InputMode.Insert) preferred = savedInsertImeMode;
+            }
             inputMode = next;
-            ApplyEditorImeMode();
+            ApplyEditorImeMode(preferred);
         }
 
         public void SetImeInCommandLine(bool enabled) {
@@ -77,8 +88,8 @@ namespace Madobe {
             if (inputMode == InputMode.CommandLine) ApplyEditorImeMode();
         }
 
-        void ApplyEditorImeMode() {
-            var next = AcceptsIme ? ImeMode.Off : ImeMode.Disable;
+        void ApplyEditorImeMode(ImeMode preferred = ImeMode.Off) {
+            var next = AcceptsIme ? preferred : ImeMode.Disable;
             // Changing the Windows IME context can synchronously send a final composition.
             switchingIme = true;
             try {
@@ -463,6 +474,7 @@ namespace Madobe {
                     }
                     break;
                 case 0x51: // WM_INPUTLANGCHANGE
+                    if (RestoreImeInInsert) savedInsertImeMode = ImeMode.Off;
                     ResetIme();
                     base.WndProc(ref m);
                     RefreshImeWidth();
