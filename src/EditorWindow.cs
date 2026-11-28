@@ -1,0 +1,312 @@
+using System;
+using System.Drawing;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Windows.Forms;
+
+[assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8")]
+namespace Madobe {
+    internal sealed class EditorWindow : Form {
+        readonly Nvim nvim = new Nvim();
+        readonly EditorGrid grid = new EditorGrid();
+        readonly Timer resize = new Timer { Interval = 20 };
+        // A startup script can wait for a key without ever drawing a prompt.
+        readonly Timer startupFallback = new Timer { Interval = 2000 };
+        bool waitingForFrame = true;
+        readonly string directory;
+        readonly string[] nvimArguments;
+        readonly string serverAddress;
+        readonly string placementFile;
+        readonly string previousPlacementFile;
+        WindowPlacement? placementBeforeFullscreen;
+        bool lastMaximized;
+        bool attached, stopped, confirming;
+        string editorTitle = "Madobe";
+        Color titleBackground = Color.Empty;
+        internal int? AppliedCaptionColor { get; private set; }
+        Size sentSize;
+
+        public EditorWindow(string[] arguments,string placementFile = null) {
+            if (placementFile == null) {
+                var appData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+                placementFile = Path.Combine(appData,"Madobe","window-state.txt");
+                previousPlacementFile = Path.Combine(appData,"gnvim","window-state.txt");
+            }
+            this.placementFile = placementFile;
+            serverAddress = GetServerAddress(arguments);
+            directory = StartupDirectory(ref arguments);
+            nvimArguments = arguments;
+            Text = "Madobe";
+            Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+            AutoScaleDimensions = new SizeF(96,96);
+            AutoScaleMode = AutoScaleMode.Dpi;
+            ClientSize = new Size(1000,650);
+            MinimumSize = new Size(280,180);
+            StartPosition = FormStartPosition.CenterScreen;
+            grid.AccessibleName = "Neovim エディター";
+            grid.Dock = DockStyle.Fill;
+            Controls.Add(grid);
+
+            grid.DragEnter += DragFilesOver;
+            grid.DragOver += DragFilesOver;
+            grid.DragDrop += DropFiles;
+            BackColor = grid.BackColor;
+            grid.BackColorChanged += (o,e) => {
+                BackColor = grid.BackColor;
+                if (titleBackground.IsEmpty) UpdateTitleBar();
+            };
+            grid.TitleChanged += title => {
+                editorTitle = String.IsNullOrEmpty(title) ? "Madobe" : title;
+                if (!confirming) Text = editorTitle;
+            };
+            grid.GeometryChanged += () => { if (attached && !waitingForFrame && !resize.Enabled) resize.Start(); };
+            resize.Tick += (o,e) => { resize.Stop(); ResizeGrid(); };
+            nvim.Notification += OnNvimNotification;
+            nvim.Stopped += reason => Post(() => Finish(serverAddress != null && !attached && String.IsNullOrEmpty(reason)
+                ? "初期化中に Neovim との接続が終了しました: "+serverAddress : reason));
+            Activated += (o,e) => SetFocus(true);
+            Deactivate += (o,e) => SetFocus(false);
+            LocationChanged += (o,e) => grid.PositionIme();
+            startupFallback.Tick += (o,e) => RevealWindow();
+            Shown += (o,e) => Start();
+        }
+
+        static string GetServerAddress(string[] arguments) {
+            if (arguments.Length == 0) return null;
+            string arg = arguments[0];
+            if (arg != "--server" && !arg.StartsWith("--server=",StringComparison.Ordinal)) return null;
+            int count = arg == "--server" ? 2 : 1;
+            // Mixed Neovim commands such as --server ADDR --remote FILE retain their argv.
+            if (arguments.Length > count && arguments[count].StartsWith("--remote",StringComparison.Ordinal) &&
+                arguments[count] != "--remote-ui") return null;
+            string address = arg == "--server" ? (arguments.Length >= 2 ? arguments[1] : "") : arg.Substring(9);
+            if (String.IsNullOrWhiteSpace(address) || (arguments.Length != count &&
+                !(arguments.Length == count+1 && arguments[count] == "--remote-ui")))
+                throw new ArgumentException("接続先を madobe --server <アドレス> の形式で指定してください。");
+            return address;
+        }
+
+        static string StartupDirectory(ref string[] arguments) {
+            // Keep file-only launches rooted at the first file. Options and their
+            // operands belong to Neovim and resolve relative to the caller.
+            if (arguments.Length > 0 && Array.TrueForAll(arguments,a => a.Length > 0 && a[0] != '-' && a[0] != '+')) {
+                try {
+                    var files = Array.ConvertAll(arguments,Path.GetFullPath);
+                    string dir = Directory.Exists(files[0]) ? files[0] : Path.GetDirectoryName(files[0]);
+                    if (Directory.Exists(dir)) {
+                        arguments = files;
+                        return dir;
+                    }
+                } catch (ArgumentException) { } // A Neovim argument need not be a Windows path.
+                  catch (NotSupportedException) { }
+                  catch (PathTooLongException) { }
+            }
+            return Environment.CurrentDirectory;
+        }
+
+        internal void OnNvimNotification(string name,object[] args) {
+            if (name == "redraw") Post(() => grid.Redraw(args));
+            else if (name == "madobe_ime_in_cmdline" && args.Length == 1 && args[0] is bool)
+                Post(() => grid.SetImeInCommandLine((bool)args[0]));
+            else if (name == "madobe_ime_cursor_colors" && args.Length == 2)
+                Post(() => grid.SetCursorColors(args[0],args[1]));
+            else if (name == "madobe_title_background_color" && args.Length == 1)
+                Post(() => SetTitleBackground(args[0]));
+            else if (name == "madobe_nerd_font" && args.Length == 1 && args[0] is string)
+                Post(() => grid.SetNerdFont((string)args[0]));
+            else if (name == "madobe_ligatures" && args.Length == 1 && args[0] is bool)
+                Post(() => grid.SetLigatures((bool)args[0]));
+        }
+
+        void Post(Action action) {
+            if (!IsHandleCreated || IsDisposed) return;
+            try { BeginInvoke((Action)(() => { if (!stopped && !Disposing) action(); })); }
+            catch (InvalidOperationException) { } // Window closed while an RPC was in flight.
+        }
+
+        async void Start() {
+            startupFallback.Start();
+            grid.Focus();
+            try {
+                if (serverAddress == null) nvim.Start(directory,nvimArguments);
+                else await nvim.Connect(serverAddress);
+                if (stopped) return;
+                sentSize = new Size(grid.Columns,grid.Rows);
+                grid.Engine = nvim;
+                await nvim.AttachUi(sentSize.Width,sentSize.Height);
+                if (stopped) return;
+                attached = true;
+                grid.AllowDrop = true;
+                SetFocus(ContainsFocus);
+                if (!waitingForFrame) {
+                    ResizeGrid();
+                    return;
+                }
+                await grid.FirstFrame;
+                // Font options can change the cell size in the same batch as the first text.
+                // Wait for the resize RPC, not a particular grid size: another UI may constrain it.
+                while (waitingForFrame && !stopped && WindowState != FormWindowState.Minimized) {
+                    var size = new Size(grid.Columns,grid.Rows);
+                    if (sentSize == size) break;
+                    sentSize = size;
+                    await nvim.Call("nvim_ui_try_resize",size.Width,size.Height);
+                }
+                RevealWindow();
+            } catch (Exception ex) { if (!stopped) Finish(ex.Message); }
+        }
+
+        void RevealWindow() {
+            if (!waitingForFrame || stopped) return;
+            startupFallback.Stop();
+            Refresh(); // Complete the double-buffered paint before making the window visible.
+            waitingForFrame = false;
+            SetCloak(false);
+            if (attached) ResizeGrid();
+        }
+        void DragFilesOver(object sender,DragEventArgs e) {
+            e.Effect = attached && !stopped && !confirming && e.Data.GetDataPresent(DataFormats.FileDrop,false)
+                ? e.AllowedEffect & DragDropEffects.Copy : DragDropEffects.None;
+        }
+
+        async void DropFiles(object sender,DragEventArgs e) {
+            DragFilesOver(sender,e);
+            if (e.Effect == DragDropEffects.None) return;
+            var files = e.Data.GetData(DataFormats.FileDrop,false) as string[];
+            if (files == null || files.Length == 0) return;
+            try {
+                grid.Focus();
+                await nvim.OpenDroppedFiles(files);
+            } catch (IOException ex) {
+                if (!stopped && !IsDisposed && ex.Message.Length != 0)
+                    MessageBox.Show(this,ex.Message,"ファイルを開く",MessageBoxButtons.OK,MessageBoxIcon.Information);
+            }
+        }
+
+        protected override void OnLoad(EventArgs e) {
+            base.OnLoad(e);
+            WindowPlacement.Restore(this,previousPlacementFile != null && !File.Exists(placementFile)
+                ? previousPlacementFile : placementFile);
+        }
+
+        protected override bool ProcessCmdKey(ref Message msg,Keys keyData) {
+            if (keyData != Keys.F11) return base.ProcessCmdKey(ref msg,keyData);
+            // WM_KEYDOWN bit 30 is set for repeats while the key is held.
+            if ((msg.LParam.ToInt64() & (1L << 30)) == 0) ToggleFullscreen();
+            return true;
+        }
+
+        void ToggleFullscreen() {
+            if (placementBeforeFullscreen.HasValue) {
+                FormBorderStyle = FormBorderStyle.Sizable;
+                placementBeforeFullscreen.Value.Apply(this);
+                placementBeforeFullscreen = null;
+            } else {
+                var monitor = Screen.FromControl(this);
+                placementBeforeFullscreen = WindowPlacement.Capture(this,lastMaximized);
+                WindowState = FormWindowState.Normal;
+                FormBorderStyle = FormBorderStyle.None;
+                Bounds = monitor.Bounds;
+            }
+        }
+
+        protected override void OnResize(EventArgs e) {
+            base.OnResize(e);
+            if (WindowState != FormWindowState.Minimized) lastMaximized = WindowState == FormWindowState.Maximized;
+        }
+
+        void SetFocus(bool gained) {
+            if (attached && !stopped) nvim.Notify("nvim_ui_set_focus",gained);
+        }
+
+        void ResizeGrid() {
+            var size = new Size(grid.Columns,grid.Rows);
+            if (WindowState == FormWindowState.Minimized || sentSize == size) return;
+            sentSize = size;
+            nvim.Notify("nvim_ui_try_resize",size.Width,size.Height);
+        }
+
+        void Finish(string error) {
+            if (stopped) return;
+            stopped = true;
+            startupFallback.Stop();
+            if (!String.IsNullOrWhiteSpace(error))
+                MessageBox.Show(waitingForFrame ? null : this,error,"Madobe",MessageBoxButtons.OK,MessageBoxIcon.Error);
+            Close();
+        }
+
+        protected override async void OnFormClosing(FormClosingEventArgs e) {
+            base.OnFormClosing(e);
+            if (stopped || !attached) return;
+            e.Cancel = true;
+            grid.Focus();
+            if (confirming) return;
+            confirming = true;
+            if (serverAddress != null) {
+                // Queue the detach after any pending input. Closing the transport also detaches a busy server.
+                try { await nvim.DetachUi(); }
+                catch (IOException) { }
+                catch (TimeoutException) { }
+                Post(() => Finish(""));
+                return;
+            }
+            Text = "終了の確認 — 画面下部で選択してください  ·  Esc で編集に戻る";
+            try { await nvim.Call("nvim_command","confirm qall"); }
+            catch (IOException ex) {
+                if (!stopped && ex.Message.Length > 0)
+                    MessageBox.Show(this,ex.Message,"Madobe",MessageBoxButtons.OK,MessageBoxIcon.Information);
+            } finally {
+                confirming = false;
+                if (!stopped && !IsDisposed) Text = editorTitle;
+            }
+        }
+
+        protected override void OnFormClosed(FormClosedEventArgs e) {
+            if (attached) (placementBeforeFullscreen ?? WindowPlacement.Capture(this,lastMaximized)).Save(placementFile);
+            stopped = true;
+            startupFallback.Dispose();
+            resize.Dispose();
+            nvim.Dispose();
+            base.OnFormClosed(e);
+        }
+
+        [DllImport("dwmapi")] static extern int DwmSetWindowAttribute(IntPtr hwnd,int attribute,ref int value,int size);
+        void SetCloak(bool cloak) {
+            int value = cloak ? 1 : 0;
+            DwmSetWindowAttribute(Handle,13,ref value,sizeof(int)); // DWMWA_CLOAK
+        }
+        const int DwmImmersiveDarkMode = 20, DwmCaptionColor = 35, DwmTextColor = 36;
+        void SetTitleBackground(object value) {
+            var color = EditorGrid.ParseColor(value,Color.Empty);
+            if (color == titleBackground) return;
+            titleBackground = color;
+            UpdateTitleBar();
+        }
+        void UpdateTitleBar() {
+            if (!IsHandleCreated) return;
+            Color bg = titleBackground.IsEmpty ? grid.BackColor : titleBackground;
+            int caption = ColorTranslator.ToWin32(bg);
+            if (AppliedCaptionColor == caption) return;
+            int dark = (299*bg.R + 587*bg.G + 114*bg.B < 128000) ? 1 : 0;
+            int text = dark != 0 ? 0xffffff : 0;
+            DwmSetWindowAttribute(Handle,DwmImmersiveDarkMode,ref dark,sizeof(int));
+            DwmSetWindowAttribute(Handle,DwmTextColor,ref text,sizeof(int));
+            if (DwmSetWindowAttribute(Handle,DwmCaptionColor,ref caption,sizeof(int)) == 0)
+                AppliedCaptionColor = caption;
+        }
+        protected override void OnHandleCreated(EventArgs e) {
+            base.OnHandleCreated(e);
+            if (waitingForFrame) SetCloak(true);
+            AppliedCaptionColor = null;
+            UpdateTitleBar();
+        }
+    }
+
+    internal static class Program {
+        [STAThread] static void Main(string[] args) {
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+            try { Application.Run(new EditorWindow(args)); }
+            catch (Exception ex) { MessageBox.Show(ex.Message,"Madobe",MessageBoxButtons.OK,MessageBoxIcon.Error); }
+        }
+    }
+}
