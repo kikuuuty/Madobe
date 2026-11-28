@@ -1,0 +1,1459 @@
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+using System.Windows.Forms;
+
+namespace Madobe {
+    internal static class Smoke {
+        static void Check(bool ok,string name) {
+            if (!ok) throw new Exception(name);
+            Console.WriteLine("PASS " + name);
+        }
+
+        static object Rpc(Nvim n,string method,params object[] args) {
+            var call = n.Call(method,args);
+            if (!call.Wait(5000)) throw new TimeoutException(method);
+            return call.Result;
+        }
+
+        static object Eval(Nvim n,string code) {
+            return Rpc(n,"nvim_exec_lua",code,new object[0]);
+        }
+
+        static void Until(Func<bool> condition,string name) {
+            var timer = Stopwatch.StartNew();
+            while (!condition()) {
+                if (timer.ElapsedMilliseconds > 5000) throw new TimeoutException(name);
+                Thread.Sleep(10);
+            }
+            Console.WriteLine("PASS " + name);
+        }
+
+        static byte[] CandidateData(string[] words,int selection,int start,int pageSize) {
+            using (var mem = new MemoryStream())
+            using (var w = new BinaryWriter(mem)) {
+                int offset = 24+4*words.Length;
+                w.Write(0); w.Write(1); w.Write(words.Length); w.Write(selection); w.Write(start); w.Write(pageSize);
+                foreach (string word in words) {
+                    w.Write(offset);
+                    offset += Encoding.Unicode.GetByteCount(word)+2;
+                }
+                foreach (string word in words) w.Write(Encoding.Unicode.GetBytes(word+"\0"));
+                mem.Position = 0;
+                w.Write(offset);
+                return mem.ToArray();
+            }
+        }
+
+        static void Candidates() {
+            string[] words = {"へんかん","変換","返還","偏官","変換する","変換器","変換表"};
+            byte[] data = CandidateData(words,4,3,3);
+            var page = CandidatePage.Decode(data,data.Length,10);
+            Check(page.Start == 3 && page.Selected == 4 && page.Items[1] == "変換する","decode Japanese candidate page and selected entry");
+            var size = new Size(180,140);
+            var bounds = page.Bounds(size,new Point(175,120),20,22,120);
+            Check(bounds.Right == size.Width && bounds.Bottom == 120,"place candidate list above the bottom-right caret");
+            Check(page.Bounds(size,new Point(8,0),20,22,120).Top == 20,"place candidate list below the first line");
+            using (var bitmap = new Bitmap(size.Width,size.Height))
+            using (var g = Graphics.FromImage(bitmap))
+            using (var font = new Font("Yu Gothic UI",10)) {
+                page.Draw(g,bounds,font,22,5);
+                bool glyph = false;
+                for (int y=bounds.Top+23; y<bounds.Top+45; y++)
+                    for (int x=bounds.Left+6; x<bounds.Right-1; x++)
+                        if (bitmap.GetPixel(x,y).ToArgb() != SystemColors.Highlight.ToArgb()) glyph = true;
+                Check(bitmap.GetPixel(bounds.Left+2,bounds.Top+24).ToArgb() == SystemColors.Highlight.ToArgb()
+                    && bitmap.GetPixel(bounds.Left+2,bounds.Top+2).ToArgb() == SystemColors.Window.ToArgb()
+                    && glyph,"paint candidate text and distinguish the selected row");
+            }
+            byte[] last = CandidateData(words,6,0,0);
+            page = CandidatePage.Decode(last,last.Length,2);
+            Check(page.Items.Length == 2 && page.Items[1] == "変換表","keep the selection visible in a short viewport with unspecified page size");
+            Array.Copy(BitConverter.GetBytes(1),0,data,24+3*4,4);
+            Check(CandidatePage.Decode(data,data.Length,10) == null && CandidatePage.Decode(last,20,10) == null,
+                "fall back for invalid offsets or truncated candidate lists");
+        }
+
+        [DllImport("user32",CharSet=CharSet.Unicode)]
+        static extern IntPtr SendMessage(IntPtr hwnd,int message,IntPtr wParam,IntPtr lParam);
+        [DllImport("user32")] static extern bool PostMessage(IntPtr hwnd,int message,IntPtr wParam,IntPtr lParam);
+        [DllImport("user32")] static extern IntPtr SetFocus(IntPtr hwnd);
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct ImeCharPosition {
+            public uint size,index;
+            public Point pos;
+            public uint height;
+            public int left,top,right,bottom;
+        }
+        [DllImport("user32",CharSet=CharSet.Unicode)]
+        static extern IntPtr SendMessage(IntPtr hwnd,int message,IntPtr wParam,ref ImeCharPosition position);
+
+        static Point ImePoint(EditorGrid grid,int index,out int height) {
+            var pos = new ImeCharPosition { size=(uint)Marshal.SizeOf(typeof(ImeCharPosition)),index=(uint)index };
+            if (SendMessage(grid.Handle,0x288,new IntPtr(6),ref pos) == IntPtr.Zero)
+                throw new Exception("IMR_QUERYCHARPOSITION failed at "+index);
+            height = (int)pos.height;
+            return grid.PointToClient(pos.pos);
+        }
+
+        static void WaitForPreedit(EditorGrid grid,string text) {
+            PumpUntil(() => {
+                var pos = new ImeCharPosition { size=(uint)Marshal.SizeOf(typeof(ImeCharPosition)),index=(uint)text.Length };
+                return SendMessage(grid.Handle,0x288,new IntPtr(6),ref pos) != IntPtr.Zero;
+            },"obtain measured IMM positions for the current composition");
+        }
+
+        static Bitmap Snapshot(EditorGrid grid) {
+            var image = new Bitmap(grid.Width,grid.Height);
+            grid.DrawToBitmap(image,grid.ClientRectangle);
+            return image;
+        }
+
+        static void ApplyRedraw(Nvim n,EditorGrid grid,ConcurrentQueue<object[]> batches) {
+            Eval(n,"vim.api.nvim__redraw({valid=false, cursor=true, flush=true})");
+            object[] batch;
+            while (batches.TryDequeue(out batch)) grid.Redraw(batch);
+        }
+
+        static void SideButtonHistory(Nvim n,EditorGrid grid,ConcurrentQueue<object[]> batches) {
+            Eval(n,@"vim.cmd('enew!')
+                vim.api.nvim_buf_set_lines(0, 0, -1, false, vim.fn.map(vim.fn.range(1, 9), 'string(v:val)'))
+                vim.cmd('clearjumps')
+                for _, line in ipairs({3,5,7,9}) do vim.cmd('normal! '..line..'G') end
+                vim.o.mousetime = 2000
+                vim.keymap.set({'n','x','s'}, '<F12>', function()
+                    vim.g.side_trace = vim.g.side_trace..vim.fn.mode()..vim.fn.line('.')..' '
+                end, {buffer=true})");
+            ApplyRedraw(n,grid,batches);
+            CheckSideClicks(n,grid,"n7 n5 n3 n1 n3 n5 n7 n9 ","navigate jump history with rapid side clicks");
+            Eval(n,@"vim.api.nvim_win_set_cursor(0, {5, 0})
+                vim.keymap.set('n', '<X1Mouse>', 'k', {buffer=true})
+                vim.keymap.set('n', '<X2Mouse>', 'j', {buffer=true})");
+            CheckSideClicks(n,grid,"n4 n3 n2 n1 n2 n3 n4 n5 ","honor custom mappings on each rapid side click");
+            Rpc(n,"nvim_command","set mousetime&");
+        }
+
+        static void CheckSideClicks(Nvim n,EditorGrid grid,string expected,string name) {
+            Eval(n,"vim.g.side_trace = ''");
+            var position = new IntPtr((65 << 16) | 10);
+            for (int button=1; button<=2; button++) {
+                int held = button == 1 ? 0x20 : 0x40;
+                for (int click=0; click<4; click++) {
+                    int down = click % 2 == 0 ? 0x20b : 0x20d; // WM_XBUTTONDOWN / WM_XBUTTONDBLCLK
+                    SendMessage(grid.Handle,down,new IntPtr((button << 16) | held),position);
+                    SendMessage(grid.Handle,0x20c,new IntPtr(button << 16),position);
+                    n.Input("<F12>"); // Record the mode and cursor after the entire click.
+                }
+            }
+            string trace = "";
+            Until(() => {
+                trace = (string)Eval(n,"return vim.g.side_trace");
+                return trace.TrimEnd().Split(' ').Length == 8;
+            },"process four rapid back clicks and four rapid forward clicks");
+            Check(trace == expected,name+" (mode and line after each release: "+trace.TrimEnd()+")");
+        }
+
+        static void MouseSideButtons(Nvim n,EditorGrid grid,ConcurrentQueue<object[]> batches) {
+            Eval(n,@"vim.cmd('enew!')
+                vim.api.nvim_buf_set_lines(0, 0, -1, false, {'one','two','three','four'})
+                vim.cmd('clearjumps')
+                vim.cmd('normal! G')
+                vim.opt.mouse:append('n')
+                vim.keymap.set('n', '<X1Mouse>', '<C-o>')
+                vim.keymap.set('n', '<X2Mouse>', '<C-i>')
+                vim.g.side_events = ''
+                for _, key in ipairs({'X1Drag','X1Release','X2Drag','X2Release'}) do
+                    vim.keymap.set('n', '<'..key..'>', function()
+                        vim.g.side_events = vim.g.side_events .. key
+                    end)
+                end");
+            ApplyRedraw(n,grid,batches);
+            // WinForms reads the physical button state on WM_MOUSEMOVE. Supply its event directly for a synthetic drag.
+            var mouseMove = typeof(EditorGrid).GetMethod("OnMouseMove",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+            string expected = "";
+            for (int button=1; button<=2; button++) {
+                int held = button == 1 ? 0x20 : 0x40; // MK_XBUTTON1 / MK_XBUTTON2
+                var position = new IntPtr((30 << 16) | 20);
+                SendMessage(grid.Handle,0x20b,new IntPtr((button << 16) | held),position); // WM_XBUTTONDOWN
+                int line = button == 1 ? 1 : 4;
+                Until(() => Convert.ToInt32(Eval(n,"return vim.fn.line('.')")) == line,
+                    "navigate the jump list with X"+button+"Mouse");
+                var side = button == 1 ? MouseButtons.XButton1 : MouseButtons.XButton2;
+                mouseMove.Invoke(grid,new object[]{new MouseEventArgs(side,0,60,30,0)});
+                expected += "X"+button+"Drag";
+                Until(() => (string)Eval(n,"return vim.g.side_events") == expected,"deliver X"+button+"Drag");
+                SendMessage(grid.Handle,0x20c,new IntPtr(button << 16),new IntPtr((30 << 16) | 60)); // WM_XBUTTONUP
+                expected += "X"+button+"Release";
+                Until(() => (string)Eval(n,"return vim.g.side_events") == expected,"deliver X"+button+"Release");
+            }
+        }
+
+        static void Decorations(Nvim n,EditorGrid grid,ConcurrentQueue<object[]> batches) {
+            int width = Convert.ToInt32(Eval(n,@"vim.cmd('enew!')
+                vim.cmd('set showtabline=0 laststatus=0 scrolloff=0 nonumber norelativenumber signcolumn=no foldcolumn=0 nolist')
+                local bg, ink = '#000000', '#ff40bc'
+                vim.api.nvim_set_hl(0, 'Normal', {fg='#dddddd', bg=bg})
+                local mixed = ' ab日本xyz  '
+                local width = vim.fn.strdisplaywidth(mixed)
+                local blank = string.rep(' ', width)
+                local lines = {mixed, blank, blank, blank, blank, mixed, blank, 'xx'}
+                vim.api.nvim_buf_set_lines(0, 0, -1, false, lines)
+                local ns = vim.api.nvim_create_namespace('decorations')
+                local styles = {{undercurl=true}, {undercurl=true}, {underline=true}, {underdouble=true},
+                    {strikethrough=true}, {undercurl=true,strikethrough=true}, {strikethrough=true,reverse=true}}
+                for i, style in ipairs(styles) do
+                    style.fg, style.bg = bg, bg
+                    if style.reverse then style.bg = ink else style.sp = ink end
+                    local name = 'TestDecoration'..i
+                    vim.api.nvim_set_hl(0, name, style)
+                    vim.api.nvim_buf_set_extmark(0, ns, i-1, 1, {end_col=#lines[i]-1, hl_group=name})
+                end
+                vim.api.nvim_win_set_cursor(0, {8, 1})
+                return width"));
+            int bg = Color.Black.ToArgb(), ink = Color.FromArgb(0xff,0x40,0xbc).ToArgb();
+            foreach (string options in new[]{"guifont=Consolas:h12 linespace=0","guifont=Consolas:h26 linespace=8"}) {
+                Rpc(n,"nvim_command","set "+options);
+                ApplyRedraw(n,grid,batches);
+                int ch;
+                int cw = ImePoint(grid,0,out ch).X;
+                using (var image = Snapshot(grid)) {
+                    var wavePeaks = new HashSet<int>();
+                    for (int x=cw; x<(width-1)*cw; x++) {
+                        int peak = -1, strength = 0, doubles = 0, singles = 0, strikes = 0;
+                        bool prevDouble = false;
+                        for (int y=0; y<ch; y++) {
+                            var wave = image.GetPixel(x,y);
+                            if (wave.ToArgb() != image.GetPixel(x,y+ch).ToArgb())
+                                throw new Exception("Wave changes phase at "+x+","+y+" in "+cw+"x"+ch+
+                                    ": mixed="+wave+" blank="+image.GetPixel(x,y+ch));
+                            if (wave.R > strength) { strength = wave.R; peak = y; }
+                            bool single = image.GetPixel(x,y+2*ch).ToArgb() == ink;
+                            bool dbl = image.GetPixel(x,y+3*ch).ToArgb() == ink;
+                            bool strike = image.GetPixel(x,y+4*ch).ToArgb() == ink;
+                            if (single) {
+                                singles++;
+                                if (!dbl || y < ch/2) throw new Exception("Single and double underline baselines differ");
+                            }
+                            if (dbl && !prevDouble) doubles++;
+                            prevDouble = dbl;
+                            if (strike) {
+                                strikes++;
+                                if (Math.Abs(y-ch/2) > ch/6 || dbl) throw new Exception("Misplaced strikethrough");
+                            }
+                            if (image.GetPixel(x,y+5*ch).ToArgb() != (strike ? ink : wave.ToArgb()) ||
+                                image.GetPixel(x,y+6*ch) != image.GetPixel(x,y+4*ch))
+                                throw new Exception("Incorrect combined decoration or reversed foreground fallback");
+                        }
+                        if (doubles != 2 || singles == 0 || strikes == 0 || peak < ch/2 || strength < 80)
+                            throw new Exception("Missing decoration at column "+x+" for "+options);
+                        wavePeaks.Add(peak);
+                    }
+                    for (int y=0; y<7*ch; y++)
+                        if (image.GetPixel(cw-1,y).ToArgb() != bg || image.GetPixel((width-1)*cw,y).ToArgb() != bg)
+                            throw new Exception("Decoration extends beyond its highlight");
+                    Check(wavePeaks.Count >= 3,"render a continuous wave, two underlines and a centered strike: "+options);
+                }
+            }
+        }
+
+        static void WindowWidth(Nvim n,EditorGrid grid,ConcurrentQueue<object[]> batches) {
+            const int rows = 12, tabColor = 0x285640, statusColor = 0x3969ab;
+            Eval(n,@"vim.cmd('set laststatus=3 showtabline=2 cmdheight=1 guifont=Consolas:h14')
+                vim.cmd('highlight TabLineFill guibg=#285640 gui=NONE')
+                vim.cmd('highlight EdgeStatus guifg=#3969ab guibg=#eeeeee gui=reverse')
+                vim.o.tabline = 'Tabs'
+                vim.o.statusline = 'Status%=%#EdgeStatus#終'");
+            ApplyRedraw(n,grid,batches);
+            grid.Redraw(new object[]{new object[]{"grid_cursor_goto",new object[]{1,0,1}}});
+            int ch;
+            int cw = ImePoint(grid,0,out ch).X;
+            foreach (int width in new[]{40*cw,40*cw+1,41*cw-1,43*cw+1,40*cw+1}) {
+                grid.ClientSize = new Size(width,rows*ch);
+                Rpc(n,"nvim_ui_try_resize",grid.Columns,grid.Rows);
+                ApplyRedraw(n,grid,batches);
+                int right = grid.Columns*cw;
+                using (var image = Snapshot(grid)) {
+                    for (int x=right-1; x<width; x++) {
+                        if ((image.GetPixel(x,ch-1).ToArgb() & 0xffffff) != tabColor ||
+                            (image.GetPixel(x,(rows-1)*ch-1).ToArgb() & 0xffffff) != statusColor)
+                            throw new Exception("Bar background stops before the window edge at x="+x+" (width "+width+")");
+                    }
+                }
+            }
+            Check(true,"paint the real tabline and reverse-highlighted statusline to the last pixel across resizes");
+
+            // Put a block cursor on the two-cell glyph at the end of the statusline.
+            SetFocus(grid.Handle);
+            grid.SetCursorColors("#cc4488","#cc4488");
+            grid.Redraw(new object[]{new object[]{"grid_cursor_goto",new object[]{1,rows-2,grid.Columns-2}}});
+            using (var image = Snapshot(grid)) {
+                int y = (rows-1)*ch-1, right = grid.Columns*cw;
+                Check((image.GetPixel(right-1,y).ToArgb() & 0xffffff) == 0xcc4488 &&
+                    (image.GetPixel(right,y).ToArgb() & 0xffffff) == statusColor,
+                    "keep the block cursor inside the last wide glyph");
+            }
+        }
+
+        static bool SamePixels(Bitmap a,Bitmap b,Rectangle area) {
+            for (int y=area.Top; y<area.Bottom; y++)
+                for (int x=area.Left; x<area.Right; x++)
+                    if (a.GetPixel(x,y) != b.GetPixel(x,y)) return false;
+            return true;
+        }
+
+        static void WideFont(Nvim n,EditorGrid grid,ConcurrentQueue<object[]> batches) {
+            Eval(n,@"vim.cmd('enew!')
+                vim.cmd('set guifont=Consolas:h16 showtabline=0 laststatus=0')
+                vim.fn.setcellwidths({{0xe9, 0xe9, 2}})
+                local text = 'AB日本éCDｶﾅ'
+                vim.api.nvim_buf_set_lines(0, 0, -1, false, {text, text, 'xx'})
+                vim.api.nvim_set_hl(0, 'WideEmphasis', {bold=true, italic=true})
+                vim.api.nvim_buf_set_extmark(0, vim.api.nvim_create_namespace('wide'), 1, 0,
+                    {end_col=#text, hl_group='WideEmphasis'})
+                vim.api.nvim_win_set_cursor(0, {3,1})");
+            ApplyRedraw(n,grid,batches);
+            int ch;
+            int cw = ImePoint(grid,0,out ch).X;
+            var textArea = new Rectangle(0,0,12*cw,2*ch);
+            using (var startup = Snapshot(grid)) {
+                Rpc(n,"nvim_command","set guifontwide=");
+                ApplyRedraw(n,grid,batches);
+                using (var regular = Snapshot(grid)) {
+                    for (int row=0; row<2; row++) {
+                        int y = row*ch;
+                        Check(SamePixels(startup,regular,new Rectangle(0,y,2*cw,ch)) &&
+                            !SamePixels(startup,regular,new Rectangle(2*cw,y,4*cw,ch)) &&
+                            SamePixels(startup,regular,new Rectangle(8*cw,y,4*cw,ch)),
+                            "change only two-cell glyphs with the startup wide font (row "+row+")");
+                    }
+                    Rpc(n,"nvim_command","set guifontwide=Yu_Gothic:h9,Segoe_UI:h9");
+                    ApplyRedraw(n,grid,batches);
+                    using (var direct = Snapshot(grid))
+                        Check(SamePixels(startup,direct,textArea),"skip unavailable font families in order");
+                    Rpc(n,"nvim_command","set guifontwide=Courier_New:h9");
+                    ApplyRedraw(n,grid,batches);
+                    using (var alternate = Snapshot(grid))
+                        Check(!SamePixels(startup,alternate,new Rectangle(6*cw,0,2*cw,ch)),
+                            "change typeface at the same point size for a custom two-cell character");
+                    Rpc(n,"nvim_command","set guifontwide=Missing_Madobe_Test_Font");
+                    ApplyRedraw(n,grid,batches);
+                    using (var fallback = Snapshot(grid))
+                        Check(SamePixels(regular,fallback,textArea),"fall back to guifont when no wide family is installed");
+                }
+            }
+            Rpc(n,"nvim_command","set guifontwide=Yu_Gothic,Segoe_UI guifont=Consolas:h14");
+            ApplyRedraw(n,grid,batches);
+            cw = ImePoint(grid,0,out ch).X;
+            using (var inherited = Snapshot(grid)) {
+                Rpc(n,"nvim_command","set guifontwide=Yu_Gothic:h14,Segoe_UI:h14");
+                ApplyRedraw(n,grid,batches);
+                using (var sized = Snapshot(grid))
+                    Check(SamePixels(inherited,sized,new Rectangle(0,0,12*cw,2*ch)),"inherit updated guifont size when guifontwide omits :h");
+            }
+            Eval(n,"vim.fn.setcellwidths({})");
+        }
+
+        static Bitmap FontReference(string text,FontFamily family,float pixels,int cw,int ch) {
+            var reference = new Bitmap(text.Length*2*cw,ch);
+            using (var panel = new Panel { Size = reference.Size, BackColor = Color.White })
+            using (var font = new Font(family,pixels,FontStyle.Regular,GraphicsUnit.Pixel)) {
+                panel.Paint += (sender,e) => {
+                    for (int i=0; i<text.Length; i++) {
+                        var box = new Rectangle(i*2*cw,0,2*cw,ch);
+                        TextRenderer.DrawText(e.Graphics,text[i].ToString(),font,box,Color.Black,TextFormatFlags.NoPadding |
+                            TextFormatFlags.NoPrefix | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+                    }
+                };
+                panel.DrawToBitmap(reference,panel.ClientRectangle);
+            }
+            return reference;
+        }
+
+        static void BizFonts(Nvim n,EditorGrid grid,ConcurrentQueue<object[]> batches) {
+            const string sample = "日本語の書体、明朝と永遠。";
+            Eval(n,@"vim.cmd('enew!')
+                vim.cmd('set guifont=Consolas:h12 linespace=0 laststatus=0 showtabline=0 nonumber norelativenumber signcolumn=no')
+                vim.api.nvim_set_hl(0, 'Normal', {fg='#000000', bg='#ffffff'})
+                vim.api.nvim_buf_set_lines(0,0,-1,false,{'"+sample+@"','xx'})
+                vim.api.nvim_win_set_cursor(0,{2,1})");
+            ApplyRedraw(n,grid,batches);
+            int ch;
+            int cw = ImePoint(grid,0,out ch).X;
+            using (var screen = grid.CreateGraphics())
+            using (var minchoFamily = WindowsFamily("BIZ UDMincho Medium"))
+            using (var gothicFamily = WindowsFamily("BIZ UDGothic")) {
+                if (minchoFamily == null || gothicFamily == null) {
+                    Console.WriteLine("SKIP BIZ comparison (Windows Japanese Supplemental Fonts not installed)");
+                    return;
+                }
+                foreach (string name in new[]{"BIZ UDGothic","BIZ UDゴシック","BIZ UDMincho Medium","BIZ UDMincho","BIZ UD明朝"}) {
+                    Rpc(n,"nvim_set_option_value","guifontwide",name,new Dictionary<string,object>());
+                    ApplyRedraw(n,grid,batches);
+                    // A separately installed edition may expose the unsuffixed family directly.
+                    using (var exact = WindowsFamily(name))
+                    using (var expected = FontReference(sample,exact ?? minchoFamily,12*screen.DpiY/72,cw,ch))
+                    using (var actual = Snapshot(grid)) {
+                        Check(SamePixels(actual,expected,new Rectangle(Point.Empty,expected.Size)),
+                            "match the Windows reference glyphs for "+name);
+                    }
+                }
+            }
+        }
+
+        static FontFamily WindowsFamily(string name) {
+            try { return new FontFamily(name); }
+            catch (ArgumentException) { return null; }
+        }
+
+        static void FontFamilyNames() {
+            foreach (var names in new[]{
+                new[]{"Franklin Gothic","Franklin Gothic Medium"},
+                new[]{"JetBrainsMono Nerd Font Mono","JetBrainsMono NFM"}
+            }) {
+                using (var legacy = WindowsFamily(names[1]))
+                using (var direct = WindowsFamily(names[0]))
+                using (var font = new GridFont()) {
+                    if (legacy == null) continue;
+                    font.Configure(names[0]+":h13,Consolas:h10");
+                    font.Rebuild(96,12);
+                    Check(font.Faces[FontStyle.Regular].Name == (direct ?? legacy).Name && font.Points == 13,
+                        "resolve the installed family "+names[0]+" before the next candidate");
+                }
+            }
+            using (var font = new GridFont()) {
+                using (var installed = WindowsFamily("MingLiU_HKSCS-ExtB")) {
+                    if (installed != null) {
+                        font.Configure("MingLiU_HKSCS-ExtB:h15,Consolas:h10");
+                        font.Rebuild(96,12);
+                        Check(font.Faces[FontStyle.Regular].Name == installed.Name && font.Points == 15,
+                            "preserve a literal underscore in an installed family name");
+                    }
+                }
+                font.Configure("Segoe_UI:h14,Consolas:h10");
+                font.Rebuild(96,12);
+                Check(font.Faces[FontStyle.Regular].Name == "Segoe UI" && font.Points == 14,
+                    "accept underscores for spaces when no literal family matches");
+                font.Configure("Segoe UI Nonexistent Style:h15,Consolas:h11");
+                font.Rebuild(96,12);
+                Check(font.Faces[FontStyle.Regular].Name == "Consolas" && font.Points == 11,
+                    "skip a missing name that starts with a real family name");
+            }
+        }
+
+        static void PreeditSpacing(Nvim n,EditorGrid grid,ConcurrentQueue<object[]> batches,string options) {
+            Rpc(n,"nvim_command","enew!");
+            Rpc(n,"nvim_command","set showtabline=0 laststatus=0 nowrap "+options);
+            int starWidth = (string)Eval(n,"return vim.o.ambiwidth") == "single" ? 2 : 1;
+            Eval(n,"vim.fn.setcellwidths({{0x2606,0x2606,"+starWidth+"}})");
+            n.Input("i");
+            Until(() => (string)Eval(n,"return vim.fn.mode()") == "i","start IME spacing test");
+            ApplyRedraw(n,grid,batches);
+            SetFocus(grid.Handle);
+            System.Windows.Forms.Application.DoEvents();
+            SendMessage(grid.Handle,0x10d,IntPtr.Zero,IntPtr.Zero);
+            grid.SetPreedit("i☆");
+            int height;
+            WaitForPreedit(grid,"i☆");
+            Until(() => {
+                System.Windows.Forms.Application.DoEvents();
+                int first = ImePoint(grid,0,out height).X, star = ImePoint(grid,1,out height).X;
+                return ImePoint(grid,2,out height).X-star == (star-first)*starWidth;
+            },"apply current setcellwidths() on composition start");
+            string text = "あカ漢字。ＷiWｶﾞか\u3099𠮷·☆☰🀀👨‍💻❤️🇯🇵\ue0b0\U000f0001";
+            var elements = (object[])Rpc(n,"nvim_call_function","split",new object[]{text,@"\zs"});
+            grid.SetPreedit("先に取り消した変換");
+            SendMessage(grid.Handle,0x10e,IntPtr.Zero,IntPtr.Zero);
+            SendMessage(grid.Handle,0x10d,IntPtr.Zero,IntPtr.Zero);
+            grid.SetPreedit(text+"仮");
+            grid.SetPreedit(text);
+            WaitForPreedit(grid,text);
+            var preview = new Point[elements.Length+1];
+            int index = 0;
+            for (int i=0; i<elements.Length; i++) {
+                preview[i] = ImePoint(grid,index,out height);
+                var glyph = (string)elements[i];
+                for (int j=1; j<glyph.Length; j++)
+                    if (ImePoint(grid,index+j,out height) != preview[i]) throw new Exception("Split IME cluster: "+glyph);
+                index += glyph.Length;
+            }
+            preview[elements.Length] = ImePoint(grid,index,out height);
+            using (var before = Snapshot(grid)) {
+                SendMessage(grid.Handle,0x10e,IntPtr.Zero,IntPtr.Zero);
+                n.CommitText(text);
+                Until(() => (string)Rpc(n,"nvim_get_current_line") == text,"commit the same mixed-width string");
+                ApplyRedraw(n,grid,batches);
+                var committedEnd = ImePoint(grid,0,out height);
+                if (committedEnd != preview[elements.Length])
+                    throw new Exception("Expected end "+committedEnd+", preedit "+preview[elements.Length]+" with "+options);
+                using (var after = Snapshot(grid)) {
+                    // Omit the preedit caret at the first pixel and the conversion underline.
+                    for (int y=preview[0].Y; y<preview[0].Y+height-3; y++)
+                        for (int x=preview[0].X+1; x<preview[elements.Length].X; x++)
+                            if (before.GetPixel(x,y) != after.GetPixel(x,y))
+                                throw new Exception("Different glyph pixels at "+x+","+y+" with "+options);
+                }
+            }
+            int byteColumn = 0;
+            for (int i=0; i<elements.Length; i++) {
+                Rpc(n,"nvim_win_set_cursor",0,new object[]{1,byteColumn});
+                ApplyRedraw(n,grid,batches);
+                var actual = ImePoint(grid,0,out height);
+                if (actual != preview[i]) throw new Exception("At "+elements[i]+": expected "+actual+", preedit "+preview[i]+" with "+options);
+                byteColumn += Encoding.UTF8.GetByteCount((string)elements[i]);
+            }
+            Check(true,"preedit pixels and IMM offsets match Neovim's committed grid: "+options);
+            n.Input("<Esc>");
+            Until(() => (string)Eval(n,"return vim.fn.mode()") == "n","finish IME spacing test");
+        }
+
+        static void DelayedPreedit(Nvim n,EditorGrid grid,ConcurrentQueue<object[]> batches) {
+            Rpc(n,"nvim_command","enew! | set number tabstop=8 nolist");
+            n.Input("i");
+            Until(() => (string)Eval(n,"return vim.fn.mode()") == "i","prepare a delayed IME measurement");
+            ApplyRedraw(n,grid,batches);
+            var busy = n.Call("nvim_exec_lua","vim.uv.sleep(750)",Array.Empty<object>());
+            SendMessage(grid.Handle,0x10d,IntPtr.Zero,IntPtr.Zero);
+            grid.SetPreedit("取り消す変換");
+            SendMessage(grid.Handle,0x10e,IntPtr.Zero,IntPtr.Zero);
+            SendMessage(grid.Handle,0x10d,IntPtr.Zero,IntPtr.Zero);
+            grid.SetPreedit("\tあ");
+            Check(!busy.IsCompleted,"cancel and restart composition while Neovim is busy");
+            WaitForPreedit(grid,"\tあ");
+            int height;
+            Point preview = ImePoint(grid,1,out height);
+            Check((string)Rpc(n,"nvim_get_current_line") == "","measure preedit without inserting either pending string");
+            SendMessage(grid.Handle,0x10e,IntPtr.Zero,IntPtr.Zero);
+            Rpc(n,"nvim_set_current_line","\tあ");
+            Rpc(n,"nvim_win_set_cursor",0,new object[]{1,1});
+            ApplyRedraw(n,grid,batches);
+            Check(ImePoint(grid,0,out height) == preview,"use buffer tab stops when line numbers offset the grid");
+            Rpc(n,"nvim_command","set nonumber");
+            n.Input("<Esc>");
+        }
+
+        static int CursorPixel(EditorGrid grid,int x,int y) {
+            using (var image = new Bitmap(grid.Width,grid.Height)) {
+                grid.DrawToBitmap(image,grid.ClientRectangle);
+                return image.GetPixel(x,y).ToArgb() & 0xffffff;
+            }
+        }
+
+        static void CursorShapes(Nvim n,EditorGrid grid,ConcurrentQueue<object[]> batches) {
+            Eval(n,@"vim.cmd('enew! | set nonumber norelativenumber signcolumn=no foldcolumn=0 showtabline=0')
+                vim.api.nvim_set_current_line('    ')
+                vim.api.nvim_win_set_cursor(0,{1,1})");
+            grid.SetCursorColors("#347bca","#347bca");
+            SetFocus(grid.Handle);
+            foreach (string shape in new[]{"ver","hor"})
+                foreach (int percent in new[]{25,75,100}) {
+                    Rpc(n,"nvim_command","set guicursor=a:"+shape+percent);
+                    ApplyRedraw(n,grid,batches);
+                    int height;
+                    Point origin = ImePoint(grid,0,out height);
+                    int width = origin.X;
+                    int expectedWidth = shape == "ver" ? Math.Max(1,(width*percent+50)/100) : width;
+                    int expectedHeight = shape == "hor" ? Math.Max(1,(height*percent+50)/100) : height;
+                    using (var image = Snapshot(grid)) {
+                        for (int x=0; x<width; x++)
+                            for (int y=0; y<height; y++) {
+                                bool filled = (image.GetPixel(origin.X+x,origin.Y+y).ToArgb() & 0xffffff) == 0x347bca;
+                                if (filled != (x < expectedWidth && y >= height-expectedHeight))
+                                    throw new Exception("Cursor pixels disagree with guicursor="+shape+percent);
+                            }
+                    }
+                    Check(width > 0,"follow live guicursor="+shape+percent+" in the current mode");
+                }
+            CursorBlink(n,grid,batches);
+            Rpc(n,"nvim_command","set guicursor&");
+            grid.SetCursorColors(null,null);
+        }
+
+        static void CursorBlink(Nvim n,EditorGrid grid,ConcurrentQueue<object[]> batches) {
+            Rpc(n,"nvim_command","set guicursor=n:block-blinkon0,i:ver25-blinkwait120-blinkoff180-blinkon80");
+            n.Input("i");
+            Until(() => (string)Eval(n,"return vim.fn.mode()") == "i","enter Insert with a blinking cursor");
+            ApplyRedraw(n,grid,batches);
+            int height;
+            Point caret = ImePoint(grid,0,out height);
+            Func<bool> visible = () => CursorPixel(grid,caret.X,caret.Y+1) == 0x347bca;
+            Check(visible(),"show the cursor during blinkwait");
+            PumpUntil(() => {
+                ApplyRedraw(n,grid,batches);
+                return !visible();
+            },"hide the insert cursor after blinkwait despite unrelated redraws");
+            PumpUntil(visible,"show the insert cursor after blinkoff");
+            PumpUntil(() => !visible(),"hide the insert cursor again after blinkon");
+
+            SendMessage(grid.Handle,0x100,new IntPtr((int)Keys.Left),IntPtr.Zero);
+            Check(visible(),"show the cursor immediately on input during blinkoff");
+            ApplyRedraw(n,grid,batches);
+            caret = ImePoint(grid,0,out height);
+            PumpUntil(() => !visible(),"blink at the new cursor position");
+            Eval(n,"vim.api.nvim_win_set_cursor(0,{1,2})");
+            ApplyRedraw(n,grid,batches);
+            caret = ImePoint(grid,0,out height);
+            Check(visible(),"restart blinkwait when Neovim moves the cursor");
+            PumpUntil(() => !visible(),"blink again after the move");
+
+            SendMessage(grid.Handle,0x10d,IntPtr.Zero,IntPtr.Zero); // WM_IME_STARTCOMPOSITION
+            Check(visible(),"show the composition caret immediately");
+            PumpUntil(() => !visible(),"apply Insert blink timing to the composition caret");
+            SendMessage(grid.Handle,0x10e,IntPtr.Zero,IntPtr.Zero); // WM_IME_ENDCOMPOSITION
+            Check(visible(),"restart the editing cursor after composition");
+            PumpUntil(() => !visible(),"resume blinking after composition");
+            SetFocus(IntPtr.Zero);
+            SetFocus(grid.Handle);
+            Check(visible(),"restart blinkwait on regaining focus");
+
+            n.Input("<Esc>");
+            Until(() => (string)Eval(n,"return vim.fn.mode()") == "n","return to a steady normal cursor");
+            ApplyRedraw(n,grid,batches);
+            caret = ImePoint(grid,0,out height);
+            foreach (string settings in new[]{"n:block-blinkwait0-blinkon40-blinkoff40",
+                "n:block-blinkwait40-blinkon0-blinkoff40","n:block-blinkwait40-blinkon40-blinkoff0",""}) {
+                Rpc(n,"nvim_command","set guicursor="+settings);
+                ApplyRedraw(n,grid,batches);
+                Thread.Sleep(100);
+                Application.DoEvents();
+                Check(visible(),"keep the normal cursor steady with guicursor="+settings);
+            }
+        }
+
+        static void PageKeys(Nvim n,EditorGrid grid) {
+            Eval(n,@"vim.g.page_keys = ''
+                for _,key in ipairs({'PageUp','PageDown'}) do
+                    vim.keymap.set('n','<'..key..'>',function() vim.g.page_keys = vim.g.page_keys..key end,{buffer=true})
+                end");
+            foreach (var key in new[]{Keys.PageUp,Keys.PageDown})
+                SendMessage(grid.Handle,0x100,new IntPtr((int)key),IntPtr.Zero);
+            Until(() => (string)Eval(n,"return vim.g.page_keys") == "PageUpPageDown",
+                "deliver Windows page keys to the corresponding Neovim mappings");
+        }
+
+        static void CursorColors(object[] configured) {
+            using (var grid = new EditorGrid()) {
+                grid.Size = new Size(100,80);
+                grid.CreateControl();
+                SetFocus(grid.Handle);
+                Check(grid.Focused,"focus the test grid");
+                grid.UpdateImeWidth(false,0);
+                int normal = CursorPixel(grid,1,1);
+                grid.UpdateImeWidth(true,0x19);
+                Check(CursorPixel(grid,1,1) == normal,"keep the normal-mode cursor in the half-width color");
+                grid.Redraw(new object[]{new object[]{"mode_change",new object[]{"insert",0}}});
+                grid.UpdateImeWidth(true,0x19); // hiragana + full shape + roman
+                Check(CursorPixel(grid,1,1) == 0xffb454 && normal != 0xffb454,"show full-width color before composition begins");
+                grid.SetCursorColors(configured[0],configured[1]);
+                Check(CursorPixel(grid,1,1) == 0xff8040,"use configured full-width block color");
+                grid.UpdateImeWidth(false,0x19);
+                Check(CursorPixel(grid,1,1) == 0x0080ff,"IME off uses half-width color even with a remembered full-shape flag");
+                grid.UpdateImeWidth(true,3); // half-width katakana
+                Check(CursorPixel(grid,1,1) == 0x0080ff,"open IME in half-width katakana uses half-width color");
+                grid.Redraw(new object[]{
+                    new object[]{"mode_info_set",new object[]{true,new object[]{new Dictionary<string,object>{{"cursor_shape","vertical"}}}}},
+                    new object[]{"mode_change",new object[]{"insert",0}}
+                });
+                grid.UpdateImeWidth(true,8); // full-width alphanumeric
+                Check(CursorPixel(grid,0,1) == 0xff8040 && CursorPixel(grid,3,1) != 0xff8040,"tint the insert cursor in full-width alphanumeric mode");
+                SendMessage(grid.Handle,0x10d,IntPtr.Zero,IntPtr.Zero);
+                grid.UpdateImeWidth(true,0x1b); // full-width katakana
+                Check(CursorPixel(grid,0,1) == 0xff8040,"tint the preedit caret");
+                SendMessage(grid.Handle,0x10e,IntPtr.Zero,IntPtr.Zero);
+                grid.SetCursorColors("invalid",null);
+                grid.UpdateImeWidth(false,0);
+                Check(CursorPixel(grid,0,1) == normal,"fall back to the normal cursor for an invalid setting");
+            }
+        }
+
+        static void CompletionAndIme(Nvim n,EditorGrid grid) {
+            Rpc(n,"nvim_command","enew!");
+            grid.Engine = n;
+            n.Input("i");
+            n.CommitText("日本語");
+            Until(() => (string)Rpc(n,"nvim_get_current_line") == "日本語","start completion after Japanese input");
+            Eval(n,"vim.opt.completeopt='menuone,noselect,noinsert'; vim.fn.complete(vim.fn.col('.'), {'候補一','候補二'})");
+            Until(() => Convert.ToInt32(Eval(n,"return vim.fn.pumvisible()")) == 1,"show insert completion menu");
+            n.Input("<C-n><C-y>");
+            Until(() => (string)Rpc(n,"nvim_get_current_line") == "日本語候補一","accept completion");
+
+            SendMessage(grid.Handle,0x10d,IntPtr.Zero,IntPtr.Zero); // WM_IME_STARTCOMPOSITION
+            n.CommitText("再変換");
+            SendMessage(grid.Handle,0x10e,IntPtr.Zero,IntPtr.Zero); // WM_IME_ENDCOMPOSITION
+            SendMessage(grid.Handle,0x282,new IntPtr(3),new IntPtr(1)); // late IMN_CHANGECANDIDATE
+            SendMessage(grid.Handle,0x102,new IntPtr('!'),IntPtr.Zero); // ordinary WM_CHAR
+            Until(() => (string)Rpc(n,"nvim_get_current_line") == "日本語候補一再変換!",
+                "accept the next ordinary character after a late IME candidate notification");
+
+            var closing = n.Call("nvim_command","confirm qall");
+            Until(() => (string)((Dictionary<string,object>)Rpc(n,"nvim_get_mode"))["mode"] == "r?","show unsaved close confirmation");
+            SendMessage(grid.Handle,0x100,new IntPtr(27),IntPtr.Zero); // ordinary VK_ESCAPE
+            Check(closing.Wait(3000),"cancel pending close from the grid");
+            Check((string)Rpc(n,"nvim_get_current_line") == "日本語候補一再変換!" &&
+                (bool)Eval(n,"return vim.bo.modified"),"cancel preserves unsaved edits");
+        }
+
+        static void BlinkCompletion(Nvim n,EditorGrid grid) {
+            n.Input("<Esc>");
+            Until(() => (string)Eval(n,"return vim.fn.mode()") == "n","return to normal mode after cancel");
+            Rpc(n,"nvim_command","enew!");
+            Eval(n,@"vim.opt.rtp:prepend(vim.env.MADOBE_TEST_BLINK)
+                require('blink.cmp').setup({
+                    fuzzy={implementation='lua'}, sources={default={'buffer'}},
+                    keymap={preset='none', ['<C-Space>']={'show'}, ['<Tab>']={'select_next','fallback'}, ['<CR>']={'accept','fallback'}},
+                    completion={menu={auto_show=true},list={selection={preselect=false,auto_insert=true}}}
+                })
+                vim.api.nvim_create_autocmd('User',{pattern='BlinkCmpAccept',once=true,callback=function()
+                    vim.g.test_blink_accepted=true
+                end})
+                vim.api.nvim_buf_set_lines(0,0,-1,false,{'completionWord',''})
+                vim.api.nvim_win_set_cursor(0,{2,0})");
+            n.Input("i");
+            n.CommitText("日本語 compl");
+            Until(() => (string)Rpc(n,"nvim_get_current_line") == "日本語 compl","enter Japanese before blink.cmp completion");
+            n.Input("<C-Space>");
+            Until(() => (bool)Eval(n,"return require('blink.cmp').is_menu_visible()"),"open blink.cmp buffer candidates");
+            n.Input("<Tab>");
+            Until(() => (string)Rpc(n,"nvim_get_current_line") == "日本語 completionWord","preview blink.cmp selection");
+            n.Input("<CR>");
+            Until(() => (bool)Eval(n,"return vim.g.test_blink_accepted == true"),"accept blink.cmp selection with Enter");
+            SendMessage(grid.Handle,0x10d,IntPtr.Zero,IntPtr.Zero);
+            n.CommitText("再入力");
+            SendMessage(grid.Handle,0x10e,IntPtr.Zero,IntPtr.Zero);
+            SendMessage(grid.Handle,0x282,new IntPtr(3),new IntPtr(1));
+            SendMessage(grid.Handle,0x100,new IntPtr(27),IntPtr.Zero);
+            Until(() => (string)Eval(n,"return vim.fn.mode()") == "n" &&
+                (string)Rpc(n,"nvim_get_current_line") == "日本語 completionWord再入力",
+                "commit again after blink.cmp and leave insert mode");
+        }
+
+        static void ExpectCaption(EditorWindow frame,int color,string name) {
+            Until(() => {
+                System.Windows.Forms.Application.DoEvents();
+                return frame.AppliedCaptionColor == ColorTranslator.ToWin32(Color.FromArgb(color));
+            },name);
+        }
+
+        static void TitleBar(Nvim n,EditorWindow frame) {
+            Check((bool)Eval(n,"return vim.g.madobe == true and package.loaded['config.madobe_config'] == true"),
+                "load config.madobe_config from init.lua only under madobe");
+            ExpectCaption(frame,0x1256ab,"apply the configured native title bar color on startup");
+            Eval(n,"vim.api.nvim_set_hl(0, 'Normal', {bg='#faf3dd'}); vim.g.madobe_title_background_color='auto'");
+            ExpectCaption(frame,0xfaf3dd,"follow a light editor background");
+            Rpc(n,"nvim_command","colorscheme madobe-test");
+            ExpectCaption(frame,0x253142,"follow a colorscheme switch to a dark background");
+            Eval(n,"vim.g.madobe_title_background_color='#deeded'; vim.api.nvim_set_hl(0, 'Normal', {bg='#382926'})");
+            ExpectCaption(frame,0xdeeded,"keep an explicit caption color after the background changes");
+            Eval(n,"vim.g.madobe_title_background_color=nil");
+            ExpectCaption(frame,0x382926,"resume matching the current background when the override is removed");
+            Rpc(n,"nvim_command","colorscheme default");
+        }
+
+        static void Editor(string dir) {
+            string config = Path.Combine(dir,"CONFIG","madobe-smoke");
+            Directory.CreateDirectory(Path.Combine(config,"lua","config"));
+            Directory.CreateDirectory(Path.Combine(config,"colors"));
+            File.WriteAllText(Path.Combine(config,"lua","config","madobe_config.lua"),
+                "vim.g.madobe_title_background_color='#1256ab'\n");
+            File.WriteAllText(Path.Combine(config,"colors","madobe-test.lua"),
+                "vim.api.nvim_set_hl(0, 'Normal', {bg='#253142'})\n");
+            File.WriteAllText(Path.Combine(config,"init.lua"),
+                "if vim.g.madobe then require('config.madobe_config') end\n" +
+                "vim.o.laststatus=3\nvim.o.showtabline=2\nvim.o.guifont='Consolas:h14'\nvim.o.title=true\n" +
+                "vim.o.guifontwide='Missing Madobe Test Font:h16,Yu Gothic:h9,Segoe UI:h9'\n" +
+                "vim.g.madobe_ime_cursor_colors={halfwidth='#0080FF',fullwidth='#FF8040'}\n",new UTF8Encoding(false));
+            string path = Path.Combine(dir,"日本語 space [a] %.txt");
+            string second = Path.Combine(dir,"次 #2.txt");
+            File.WriteAllText(path,"",new UTF8Encoding(false));
+            var batches = new ConcurrentQueue<object[]>();
+            var colors = new ConcurrentQueue<object[]>();
+            using (var n = new Nvim())
+            using (var frame = new EditorWindow(Array.Empty<string>(),Path.Combine(dir,"frame-state.txt")))
+            using (var grid = new EditorGrid()) {
+                Check(frame.Handle != IntPtr.Zero,"create the native test window");
+                n.Notification += frame.OnNvimNotification;
+                grid.Size = new Size(800,480);
+                grid.CreateControl();
+                string title = null;
+                grid.TitleChanged += value => title = value;
+                n.Notification += (name,args) => {
+                    if (name == "redraw") batches.Enqueue(args);
+                    if (name == "madobe_ime_cursor_colors") colors.Enqueue(args);
+                };
+                n.Start(dir,path,second);
+                Check(n.AttachUi(80,24).Wait(5000),"attach the GUI");
+                Until(() => Convert.ToInt32(Eval(n,"return vim.v.vim_did_enter")) == 1,"Neovim finished startup");
+                object[] palette = null;
+                Until(() => colors.TryDequeue(out palette),"receive cursor colors from init.lua on UIEnter");
+                CursorColors(palette);
+                TitleBar(n,frame);
+                string opened = (string)Eval(n,"return vim.api.nvim_buf_get_name(0)");
+                string next = (string)Eval(n,"return vim.fn.fnamemodify(vim.fn.argv(1), ':p')");
+                Check(String.Equals(Path.GetFullPath(opened),path,StringComparison.OrdinalIgnoreCase) &&
+                    String.Equals(Path.GetFullPath(next),second,StringComparison.OrdinalIgnoreCase),"pass both Unicode paths intact at startup");
+                Check((bool)Eval(n,"return vim.o.laststatus==3 and vim.o.showtabline==2"),"preserve user interface options from init.lua");
+                int columns = grid.Columns;
+                Until(() => {
+                    object[] batch;
+                    while (batches.TryDequeue(out batch)) grid.Redraw(batch);
+                    return grid.Columns < columns && !String.IsNullOrEmpty(title);
+                },"apply guifont and title from real redraw events");
+                Rpc(n,"nvim_ui_try_resize",60,20);
+                Until(() => (bool)Eval(n,"return vim.o.columns==60 and vim.o.lines==20"),"resize the attached grid");
+                n.Input("i");
+                Until(() => (string)Eval(n,"return vim.fn.mode()") == "i","enter insert mode");
+                string text = "日本語 <Esc> 𠮷";
+                n.CommitText(text);
+                n.Input("<Esc>");
+                Until(() => (string)Eval(n,"return vim.fn.mode()") == "n" && (string)Rpc(n,"nvim_get_current_line") == text,
+                    "commit literal Japanese, angle brackets and a surrogate pair exactly once before Escape");
+                Rpc(n,"nvim_command","write");
+                Check(File.ReadAllText(path).TrimEnd('\r','\n') == text,"save committed text through Neovim");
+                n.Input("u");
+                Until(() => (string)Rpc(n,"nvim_get_current_line") == "","undo the conversion as one edit");
+                var longText = new StringBuilder();
+                for (int i=0; i<1800; i++) longText.Append("𠮷<語>");
+                string longLine = longText.ToString();
+                n.Input("i");
+                n.CommitText(longLine);
+                n.Input("<Esc>");
+                Until(() => (string)Eval(n,"return vim.fn.mode()") == "n" && (string)Rpc(n,"nvim_get_current_line") == longLine,
+                    "preserve a conversion larger than the Neovim input buffer");
+                n.Input("/");
+                Until(() => (string)Eval(n,"return vim.fn.getcmdtype()") == "/","enter command-line search");
+                n.CommitText("変換");
+                Until(() => (string)Eval(n,"return vim.fn.getcmdline()") == "変換","commit in command-line mode");
+                n.Input("<Esc>");
+                Until(() => (string)Eval(n,"return vim.fn.mode()") == "n","leave command-line mode");
+                CompletionAndIme(n,grid);
+                n.Input("<Esc>");
+                Until(() => (string)Eval(n,"return vim.fn.mode()") == "n","prepare preedit comparisons");
+                WideFont(n,grid,batches);
+                BizFonts(n,grid,batches);
+                grid.SetNerdFont("FiraMono Nerd Font Mono:h11,Segoe MDL2 Assets:h11");
+                PreeditSpacing(n,grid,batches,"guifont=Consolas:h12 ambiwidth=single");
+                PreeditSpacing(n,grid,batches,"guifont=Consolas:h17 guifontwide=Yu_Gothic,Segoe_UI ambiwidth=double");
+                PreeditSpacing(n,grid,batches,"guifont=Segoe_UI:h14 guifontwide= ambiwidth=single noemoji");
+                DelayedPreedit(n,grid,batches);
+                if (!String.IsNullOrEmpty(Environment.GetEnvironmentVariable("MADOBE_TEST_BLINK"))) BlinkCompletion(n,grid);
+                Decorations(n,grid,batches);
+                CursorShapes(n,grid,batches);
+                PageKeys(n,grid);
+                SideButtonHistory(n,grid,batches);
+                MouseSideButtons(n,grid,batches);
+                WindowWidth(n,grid,batches);
+                using (var exited = new ManualResetEventSlim()) {
+                    n.Stopped += reason => exited.Set();
+                    n.Notify("nvim_command","qa!");
+                    Check(exited.Wait(5000),"close through Neovim");
+                }
+            }
+        }
+
+        static void PumpUntil(Func<bool> ready,string name) {
+            Until(() => { Application.DoEvents(); return ready(); },name);
+        }
+
+        [DllImport("dwmapi")] static extern int DwmGetWindowAttribute(IntPtr hwnd,int attribute,out int value,int size);
+        static bool StartupCloaked(Form frame) {
+            int flags;
+            if (DwmGetWindowAttribute(frame.Handle,14,out flags,sizeof(int)) != 0)
+                throw new Exception("Cannot query the DWM window cloak");
+            return (flags & 1) != 0; // DWM_CLOAKED_APP
+        }
+        static void StartupPresentation(string dir) {
+            string config = Path.Combine(dir,"first-frame.lua");
+            string state = Path.Combine(dir,"first-frame-state.txt");
+            File.WriteAllText(config,"vim.cmd('sleep 160m')\nvim.o.guifont='Consolas:h18'\n"+
+                "vim.api.nvim_set_hl(0,'Normal',{bg='#265533'})\nvim.api.nvim_set_current_line('first frame')");
+            using (var frame = new EditorWindow(new[]{"-u",config},state)) {
+                var grid = (EditorGrid)frame.Controls[0];
+                bool paintedTheme = false, exposedPlaceholder = false;
+                grid.Paint += (s,e) => {
+                    bool cloaked = StartupCloaked(frame);
+                    if ((grid.BackColor.ToArgb() & 0xffffff) == 0x265533) paintedTheme |= cloaked;
+                    else if (!cloaked) exposedPlaceholder = true;
+                };
+                frame.ShowInTaskbar = false;
+                frame.Opacity = 0;
+                frame.Show();
+                Check(StartupCloaked(frame),"cloak the native window before its first show");
+                PumpUntil(() => grid.AllowDrop && !StartupCloaked(frame),"present the first editor frame");
+                Check(paintedTheme && !exposedPlaceholder,"paint the configured background before exposing the window");
+                Check((bool)Rpc(grid.Engine,"nvim_exec_lua","local w,h=...; return vim.o.columns==w and vim.o.lines==h",
+                    new object[]{grid.Columns,grid.Rows}),"present the first frame at the configured font size");
+                grid.Engine.Notify("nvim_command","qa!");
+                PumpUntil(() => frame.IsDisposed,"close the first-frame test window");
+            }
+            foreach (string input in new[]{"vim.fn.input('Startup prompt: ')","vim.fn.getcharstr()"}) {
+                File.WriteAllText(config,"vim.g.startup_answer = "+input);
+                using (var frame = new EditorWindow(new[]{"-u",config},state)) {
+                    frame.ShowInTaskbar = false;
+                    frame.Opacity = 0;
+                    frame.Show();
+                    var grid = (EditorGrid)frame.Controls[0];
+                    PumpUntil(() => grid.AllowDrop && !StartupCloaked(frame),"show the window during "+input);
+                    grid.Engine.Input(input.Contains("input(") ? "x<CR>" : "x");
+                    PumpUntil(() => (string)Eval(grid.Engine,"return vim.g.startup_answer") == "x","accept input before VimEnter");
+                    grid.Engine.Notify("nvim_command","qa!");
+                    PumpUntil(() => frame.IsDisposed,"close the startup input test");
+                }
+            }
+        }
+
+        static EditorGrid ShowTestWindow(EditorWindow frame) {
+            frame.ShowInTaskbar = false;
+            frame.Opacity = 0;
+            frame.Show();
+            var grid = (EditorGrid)frame.Controls[0];
+            PumpUntil(() => grid.AllowDrop && !StartupCloaked(frame) && Convert.ToInt32(Eval(grid.Engine,"return vim.v.vim_did_enter")) == 1,
+                "enable Explorer drops after attaching Neovim");
+            return grid;
+        }
+
+        static Bitmap FontSnapshot(EditorGrid grid,string lua) {
+            Eval(grid.Engine,lua+"\nvim.api.nvim__redraw({valid=false, cursor=true, flush=true})");
+            Application.DoEvents();
+            return Snapshot(grid);
+        }
+
+        static void CachedRowScrolling() {
+            using (var grid = new EditorGrid())
+            using (var reference = new EditorGrid()) {
+                foreach (var view in new[]{grid,reference}) {
+                    view.Size = new Size(160,90);
+                    view.CreateControl();
+                    view.Redraw(new object[]{new object[]{"grid_resize",new object[]{1,5,3}}});
+                }
+                Action<EditorGrid,int,string> line = (view,row,text) => {
+                    var cells = Array.ConvertAll(text.ToCharArray(),c => new object[]{c.ToString(),0});
+                    view.Redraw(new object[]{new object[]{"grid_line",new object[]{1,row,0,cells}}});
+                };
+                Action<string,string,string,string> expect = (a,b,c,message) => {
+                    line(reference,0,a); line(reference,1,b); line(reference,2,c);
+                    using (var expected = Snapshot(reference))
+                    using (var painted = Snapshot(grid))
+                        Check(SamePixels(expected,painted,grid.ClientRectangle),message);
+                };
+                line(grid,0,"a=>bc"); line(grid,1,"d!=ef"); line(grid,2,"12+34");
+                expect("a=>bc","d!=ef","12+34","paint the initial ASCII rows");
+                grid.Redraw(new object[]{new object[]{"grid_scroll",new object[]{1,0,3,0,5,1,0}}});
+                expect("d!=ef","12+34","     ","scroll cached rows up and clear the exposed row");
+                grid.Redraw(new object[]{new object[]{"grid_scroll",new object[]{1,0,3,0,5,-1,0}}});
+                expect("     ","d!=ef","12+34","scroll cached rows down");
+                grid.Redraw(new object[]{new object[]{"grid_scroll",new object[]{1,1,3,1,4,0,1}}});
+                expect("     ","d=e f","1+3 4","rebuild ASCII spans after a partial horizontal scroll");
+                grid.Redraw(new object[]{new object[]{"grid_scroll",new object[]{1,0,3,1,4,1,0}}});
+                expect(" =e  ","d+3 f","1   4","keep columns outside a vertical scroll region");
+                grid.Redraw(new object[]{new object[]{"grid_clear",new object[]{1}}});
+                expect("     ","     ","     ","clear cached ASCII text");
+            }
+        }
+
+        static void ProgrammingLigatures(string dir) {
+            string config = Path.Combine(dir,"ligatures.lua");
+            File.WriteAllText(config,"vim.g.madobe_ligatures=false\nvim.o.guifont='Cascadia Code:h16'\n");
+            using (var frame = new EditorWindow(new[]{"-u",config},Path.Combine(dir,"ligature-window.txt"))) {
+                var grid = ShowTestWindow(frame);
+                var n = grid.Engine;
+                SetFocus(grid.Handle);
+                Eval(n,@"vim.cmd('set nonumber norelativenumber signcolumn=no foldcolumn=0 laststatus=0 showtabline=0')
+                    vim.api.nvim_set_hl(0,'Normal',{fg='#222222',bg='#ffffff'})
+                    vim.api.nvim_buf_set_lines(0,0,-1,false,{'a=>b!=c日本','xx'})
+                    vim.api.nvim_win_set_cursor(0,{2,1})");
+                bool tested = false;
+                foreach (string name in new[]{"Fira Code","Cascadia Code","JetBrainsMono NFM"}) {
+                    using (var installed = WindowsFamily(name)) { if (installed == null) continue; }
+                    tested = true;
+                    using (var plain = FontSnapshot(grid,"vim.o.guifont='"+name+":h16'; vim.api.nvim_win_set_cursor(0,{2,1})"))
+                    using (var joined = FontSnapshot(grid,"vim.g.madobe_ligatures=nil")) {
+                        int ch;
+                        int cw = ImePoint(grid,0,out ch).X;
+                        var arrow = new Rectangle(cw,0,2*cw,ch);
+                        var unequal = new Rectangle(4*cw,0,2*cw,ch);
+                        Check(!SamePixels(plain,joined,arrow) && !SamePixels(plain,joined,unequal),
+                            "draw the font's => and != ligatures with "+name);
+                        Check(SamePixels(plain,joined,new Rectangle(0,0,cw,ch)) &&
+                            SamePixels(plain,joined,new Rectangle(6*cw,0,cw,ch)),"keep neighboring letters aligned");
+                        Check(SamePixels(plain,joined,new Rectangle(7*cw,0,4*cw,ch)),"preserve the Japanese cells after the operators");
+                        using (var caret = FontSnapshot(grid,"vim.o.guicursor='n:ver10'; vim.api.nvim_win_set_cursor(0,{1,2})")) {
+                            int height;
+                            Check(ImePoint(grid,0,out height).X == 2*cw &&
+                                SamePixels(joined,caret,new Rectangle(cw,0,cw,ch)) &&
+                                SamePixels(joined,caret,new Rectangle(2*cw+2,0,cw-2,ch)),
+                                "retain the ligature with the cursor on its second character");
+                        }
+                        using (var block = FontSnapshot(grid,"vim.o.guicursor='n:block'")) {
+                            Check(SamePixels(joined,block,new Rectangle(cw,0,cw,ch)) &&
+                                !SamePixels(joined,block,new Rectangle(2*cw,0,cw,ch)) &&
+                                SamePixels(joined,block,new Rectangle(3*cw,0,4*cw,ch)),
+                                "paint a block cursor over a single cell of the ligature");
+                        }
+                        n.Input("x");
+                        PumpUntil(() => (string)Eval(n,"return vim.api.nvim_get_current_line()") == "a=b!=c日本",
+                            "delete only the second character of the ligature");
+                        n.Input("u");
+                        PumpUntil(() => (string)Eval(n,"return vim.api.nvim_get_current_line()") == "a=>b!=c日本",
+                            "restore the original operator with undo");
+                        using (var split = FontSnapshot(grid,@"vim.api.nvim_win_set_cursor(0,{2,1})
+                            vim.api.nvim_set_hl(0,'SplitOperator',{fg='#0055aa'})
+                            vim.api.nvim_buf_set_extmark(0,vim.api.nvim_create_namespace('liga'),0,2,{end_col=3,hl_group='SplitOperator'})"))
+                        using (var splitPlain = FontSnapshot(grid,"vim.g.madobe_ligatures=false")) {
+                            Check(SamePixels(splitPlain,split,arrow) && SamePixels(joined,split,unequal) &&
+                                !SamePixels(splitPlain,split,unequal),"break shaping at highlight boundaries");
+                        }
+                        using (var restored = FontSnapshot(grid,"vim.api.nvim_buf_clear_namespace(0,vim.api.nvim_create_namespace('liga'),0,-1)"))
+                            Check(SamePixels(plain,restored,new Rectangle(0,0,11*cw,ch)),"disable ligatures live");
+                    }
+                }
+                if (!tested) Console.WriteLine("SKIP programming ligature pixels (no supported test font installed)");
+                using (var plain = FontSnapshot(grid,"vim.o.guifont='Consolas:h16'; vim.g.madobe_ligatures=false"))
+                using (var enabled = FontSnapshot(grid,"vim.g.madobe_ligatures=true")) {
+                    int ch;
+                    int cw = ImePoint(grid,0,out ch).X;
+                    Check(SamePixels(plain,enabled,new Rectangle(0,0,11*cw,ch)),"keep ordinary operator glyphs in Consolas");
+                }
+                n.Notify("nvim_command","qa!");
+                PumpUntil(() => frame.IsDisposed,"close the ligature test window");
+            }
+        }
+
+        static void NerdFont(string dir) {
+            using (var icons = new GridFont())
+            using (var normal = new GridFont()) {
+                normal.Configure("Consolas");
+                normal.Rebuild(96,12);
+                System.Windows.Media.GlyphTypeface textFace;
+                new System.Windows.Media.Typeface("#Consolas").TryGetGlyphTypeface(out textFace);
+                foreach (string name in new[]{"Segoe MDL2 Assets","FiraMono Nerd Font Mono"}) {
+                    icons.Configure(name);
+                    icons.Rebuild(96,12);
+                    if (icons.Faces.Count == 0) continue;
+                    System.Windows.Media.GlyphTypeface face;
+                    new System.Windows.Media.Typeface("#"+name).TryGetGlyphTypeface(out face);
+                    foreach (int code in new[]{0xe100,0xe700,0xe958,0xec84,0xf0001,0x23fb,0x2665}) {
+                        string glyph = Char.ConvertFromUtf32(code);
+                        bool privateUse = System.Globalization.CharUnicodeInfo.GetUnicodeCategory(glyph,0) ==
+                            System.Globalization.UnicodeCategory.PrivateUse;
+                        bool expected = face.CharacterToGlyphMap.ContainsKey(code) && (privateUse || !textFace.CharacterToGlyphMap.ContainsKey(code));
+                        Check(icons.SuppliesIcon(FontStyle.Regular,glyph,normal) == expected,
+                            "follow installed glyph coverage for "+name+" U+"+code.ToString("X"));
+                    }
+                    foreach (string glyph in new[]{"A","あ","𠮷","─","⚡\ufe0f"})
+                        Check(!icons.SuppliesIcon(FontStyle.Regular,glyph,normal),"keep text and presentation sequences intact: "+glyph);
+                }
+            }
+
+            string config = Path.Combine(dir,"nerd-font.lua");
+            File.WriteAllText(config,"vim.o.guifont='Consolas:h16'\nvim.o.guifontwide='Yu Gothic:h16,Segoe UI:h16'\n" +
+                "vim.g.madobe_nerd_font='Missing Madobe Font,FiraMono Nerd Font Mono:h9,Segoe MDL2 Assets:h9'\n");
+            using (var frame = new EditorWindow(new[]{"-u",config},Path.Combine(dir,"nerd-font-state.txt"))) {
+                var grid = ShowTestWindow(frame);
+                using (var startup = FontSnapshot(grid,@"vim.cmd('set laststatus=0 showtabline=0')
+                    vim.fn.setcellwidths({{0xe700,0xe700,1},{0xf109,0xf109,2}})
+                    local text = 'AB日'..vim.fn.nr2char(0xe700)..vim.fn.nr2char(0xf109)..'Z'
+                    vim.api.nvim_buf_set_lines(0,0,-1,false,{text,'xx'})
+                    vim.api.nvim_win_set_cursor(0,{2,1})"))
+                using (var unset = FontSnapshot(grid,"vim.g.madobe_nerd_font=nil")) {
+                    int ch;
+                    int cw = ImePoint(grid,0,out ch).X;
+                    Check(cw > 0 && SamePixels(startup,unset,new Rectangle(0,0,4*cw,ch)) &&
+                        SamePixels(startup,unset,new Rectangle(7*cw,0,cw,ch)),
+                        "preserve ASCII and Japanese glyphs and spacing around Nerd Fonts icons");
+                    Check(!SamePixels(startup,unset,new Rectangle(4*cw,0,cw,ch)) &&
+                        !SamePixels(startup,unset,new Rectangle(5*cw,0,2*cw,ch)),
+                        "use the configured icon font for both single-cell and double-cell icons");
+                    var row = new Rectangle(0,0,8*cw,ch);
+                    using (var restored = FontSnapshot(grid,"vim.g.madobe_nerd_font='FiraMono Nerd Font Mono:h9,Segoe MDL2 Assets:h9'"))
+                        Check(SamePixels(startup,restored,row),"apply a live icon font change and skip unavailable families");
+                    using (var missing = FontSnapshot(grid,"vim.g.madobe_nerd_font='Missing Madobe Font'"))
+                        Check(SamePixels(unset,missing,row),"restore normal and wide fonts for an unavailable icon font");
+                }
+                grid.Engine.Notify("nvim_command","qa!");
+                PumpUntil(() => frame.IsDisposed,"close the icon font test window");
+            }
+        }
+
+        static void AttachToServer(string dir) {
+            string pipe = @"\\.\pipe\madobe-接続-"+Guid.NewGuid().ToString("N");
+            string state = Path.Combine(dir,"attached-window.txt");
+            using (var server = new Nvim()) {
+                server.Start(dir,"--headless","--clean","--listen",pipe);
+                Until(() => (bool)Eval(server,"return vim.v.vim_did_enter==1"),"start an independent headless Neovim");
+                Check(pipe == (string)Eval(server,"return vim.v.servername"),"connect using the published Windows pipe address");
+                string tcp = (string)Eval(server,@"vim.api.nvim_set_current_line('未保存')
+                    vim.cmd('split')
+                    vim.keymap.set('n','<X1Mouse>','custom')
+                    vim.g.madobe_title_background_color='#263748'
+                    return vim.fn.serverstart('127.0.0.1:0')");
+                var pid = Eval(server,"return vim.fn.getpid()");
+                // Stand in for a terminal UI that was already showing this session.
+                Rpc(server,"nvim_ui_attach",80,24,new Dictionary<string,object>{{"ext_linegrid",true},{"rgb",true}});
+                using (var first = new EditorWindow(new[]{"--server",pipe},state))
+                using (var second = new EditorWindow(new[]{"--server="+tcp},state)) {
+                    var grid = ShowTestWindow(first);
+                    Check(pid.Equals(Eval(grid.Engine,"return vim.fn.getpid()")) &&
+                        (bool)Eval(grid.Engine,@"return vim.bo.modified and vim.api.nvim_get_current_line()=='未保存'
+                            and #vim.api.nvim_list_wins()==2 and vim.fn.maparg('<X1Mouse>','n')=='custom' and vim.g.madobe==nil"),
+                        "attach to the named pipe with existing buffers, splits and mappings");
+                    ExpectCaption(first,0x263748,"read GUI settings from the running session");
+                    Check((bool)Eval(server,"return #vim.api.nvim_list_uis()==2"),"keep the original UI connected");
+                    Rpc(server,"nvim_ui_detach");
+                    var other = ShowTestWindow(second);
+                    Check(pid.Equals(Eval(other.Engine,"return vim.fn.getpid()")) &&
+                        (bool)Eval(server,"return #vim.api.nvim_list_uis()==2"),"attach a second GUI via TCP");
+                    grid.Engine.Input("A");
+                    grid.Engine.CommitText(" 編集");
+                    grid.Engine.Input("<Esc>");
+                    first.Close();
+                    PumpUntil(() => first.IsDisposed,"detach the pipe GUI with unsaved edits");
+                    Check((bool)Eval(other.Engine,@"return #vim.api.nvim_list_uis()==1 and vim.bo.modified
+                        and vim.api.nvim_get_current_line()=='未保存 編集'"),"preserve pending input and the other attached UI");
+                    Eval(server,"vim.g.madobe_title_background_color='#451234'");
+                    ExpectCaption(second,0x451234,"update the remaining UI after the first one leaves");
+                    second.Close();
+                    PumpUntil(() => second.IsDisposed,"detach the last GUI without quitting the server");
+                }
+                Check((bool)Eval(server,@"vim.g.madobe_title_background_color='#567890'
+                    return #vim.api.nvim_list_uis()==0 and vim.bo.modified and #vim.api.nvim_list_wins()==2
+                        and #vim.fn.getcompletion('MadobeConfigChanged','function')==0"),
+                    "leave a headless session and its settings usable after all GUIs close");
+                Rpc(server,"nvim_call_function","serverstop",new object[]{tcp});
+                using (var refused = new Nvim()) {
+                    try {
+                        refused.Connect(tcp).GetAwaiter().GetResult();
+                        throw new Exception("Connected after the TCP listener was stopped");
+                    } catch (IOException ex) {
+                        Check(ex.Message.Contains(tcp),"identify an unavailable server in the connection error");
+                    }
+                }
+                using (var again = new EditorWindow(new[]{"--server",pipe},state)) {
+                    ShowTestWindow(again);
+                    ExpectCaption(again,0x567890,"reconnect to the same server");
+                    server.Notify("nvim_command","qa!");
+                    PumpUntil(() => again.IsDisposed,"close the attached GUI when Neovim exits");
+                }
+            }
+        }
+
+        static void StartupArguments(string dir) {
+            string original = Environment.CurrentDirectory;
+            var pathComparer = StringComparer.OrdinalIgnoreCase;
+            string state = Path.Combine(dir,"args-state.txt");
+            string folder = "起動 project", first = Path.Combine(folder,"first file.txt");
+            string config = Path.Combine(folder,"起動 設定.lua");
+            try {
+                Environment.CurrentDirectory = dir;
+                Directory.CreateDirectory(folder);
+                File.WriteAllLines(first,new[]{"one","two","three"});
+                File.WriteAllText(config,"vim.g.from_config = vim.g.before_config\n");
+                string[] args = {first,"-u",config,"--cmd","let g:before_config = g:madobe","-p",
+                    "-c","let g:after_config = g:from_config","-c","","-c","\" a \"quoted\" comment \\\" \\\\\" ending\\",
+                    "+2","--","-日本語 #2.txt","+plus.txt"};
+                using (var frame = new EditorWindow(args,state)) {
+                    var n = ShowTestWindow(frame).Engine;
+                    Check((bool)Rpc(n,"nvim_exec_lua","return vim.deep_equal({unpack(vim.v.argv,3)}, ...)",new object[]{args}),
+                        "forward the original argument order, empty strings, quotes and backslashes");
+                    Check((bool)Eval(n,"return vim.g.after_config == true and vim.fn.line('.') == 2 and vim.fn.tabpagenr('$') == 3"),
+                        "apply --cmd before the relative -u config, then -c, +2 and -p");
+                    Check(pathComparer.Equals((string)Eval(n,"return vim.fn.getcwd()"),dir) &&
+                        pathComparer.Equals((string)Rpc(n,"nvim_buf_get_name",0),Path.GetFullPath(first)) &&
+                        (bool)Eval(n,"return vim.fn.argv(1) == '-日本語 #2.txt' and vim.fn.argv(2) == '+plus.txt'"),
+                        "resolve mixed arguments in the caller directory and honor the literal -- separator");
+                    frame.Close();
+                    PumpUntil(() => frame.IsDisposed,"close the option-based launch");
+                }
+                using (var frame = new EditorWindow(new[]{first,"other.txt"},state)) {
+                    var n = ShowTestWindow(frame).Engine;
+                    Check(pathComparer.Equals((string)Eval(n,"return vim.fn.getcwd()"),Path.GetFullPath(folder)) &&
+                        pathComparer.Equals((string)Eval(n,"return vim.fn.fnamemodify(vim.fn.argv(1), ':p')"),Path.Combine(dir,"other.txt")),
+                        "preserve the first file's working directory and resolve all original relative paths");
+                    frame.Close();
+                    PumpUntil(() => frame.IsDisposed,"close the file-only launch");
+                }
+                using (var frame = new EditorWindow(new[]{folder+Path.DirectorySeparatorChar},state)) {
+                    var n = ShowTestWindow(frame).Engine;
+                    Check(pathComparer.Equals((string)Eval(n,"return vim.fn.getcwd()"),Path.GetFullPath(folder)),
+                        "launch in a directory whose quoted name ends in a backslash");
+                    frame.Close();
+                    PumpUntil(() => frame.IsDisposed,"close the directory-only launch");
+                }
+                string pipe = @"\\.\pipe\madobe-smoke-"+Guid.NewGuid().ToString("N");
+                using (var frame = new EditorWindow(new[]{"--clean","--listen",pipe,"-d",first,"other.txt"},state)) {
+                    var n = ShowTestWindow(frame).Engine;
+                    Check((bool)Eval(n,"return vim.g.madobe and vim.g.madobe_ime_cursor_colors == nil and vim.wo.diff") &&
+                        (string)Eval(n,"return vim.v.servername") == pipe,"honor --clean, --listen and diff mode");
+                    frame.Close();
+                    PumpUntil(() => frame.IsDisposed,"close the clean diff session");
+                }
+            } finally { Environment.CurrentDirectory = original; }
+        }
+
+        [DllImport("imm32")] static extern IntPtr ImmGetContext(IntPtr hwnd);
+        [DllImport("imm32")] static extern bool ImmReleaseContext(IntPtr hwnd,IntPtr ctx);
+        [DllImport("imm32")] static extern bool ImmGetOpenStatus(IntPtr ctx);
+        [DllImport("imm32")] static extern bool ImmSetOpenStatus(IntPtr ctx,bool open);
+
+        static bool HasJapaneseInputContext() {
+            if (InputLanguage.CurrentInputLanguage.Culture.TwoLetterISOLanguageName != "ja") return false;
+            using (var probe = new Control()) {
+                IntPtr ctx = ImmGetContext(probe.Handle);
+                if (ctx == IntPtr.Zero) return false;
+                ImmReleaseContext(probe.Handle,ctx);
+                return true;
+            }
+        }
+
+        static bool NativeImeOpen(EditorGrid grid,bool? setOpen = null) {
+            IntPtr ctx = ImmGetContext(grid.Handle);
+            if (ctx == IntPtr.Zero) return false;
+            try {
+                if (setOpen.HasValue) ImmSetOpenStatus(ctx,setOpen.Value);
+                return ImmGetOpenStatus(ctx);
+            } finally { ImmReleaseContext(grid.Handle,ctx); }
+        }
+
+        static void ExpectImeMode(EditorGrid grid,string keys,string mode,bool allow,string name) {
+            grid.Engine.Input(keys);
+            PumpUntil(() => (string)Eval(grid.Engine,"return vim.fn.mode()") == mode && grid.AcceptsIme == allow,name);
+        }
+
+        static void ImeModeChanges(EditorGrid grid) {
+            SetFocus(grid.Handle);
+            var n = grid.Engine;
+            Eval(n,"vim.o.guicursor=''; vim.keymap.set('i','jj','<Esc>',{buffer=true})");
+            Check(grid.ImeMode == ImeMode.Disable && !NativeImeOpen(grid,true),"prevent IME activation in Normal mode");
+            ExpectImeMode(grid,"i","i",true,"unlock IME in Insert even with guicursor unset");
+            bool japanese = HasJapaneseInputContext();
+            if (japanese)
+                Check(!NativeImeOpen(grid) && NativeImeOpen(grid,true),"allow the native Japanese IME to be turned on in Insert");
+            else Console.WriteLine("SKIP native IME toggling (no Japanese input context in this session)");
+            ExpectImeMode(grid,"<Insert>","R",true,"allow IME in Replace");
+            if (japanese) Check(NativeImeOpen(grid),"preserve the IME selection across Insert and Replace");
+            ExpectImeMode(grid,"<Insert>","i",true,"return from Replace to Insert");
+            ExpectImeMode(grid,"jj","n",false,"close IME on a mapped exit from Insert");
+            Check(!NativeImeOpen(grid,true),"keep native IME off after leaving Insert");
+            SendMessage(grid.Handle,0x286,new IntPtr('i'),IntPtr.Zero); // delayed WM_IME_CHAR
+            ExpectImeMode(grid,"v","v",false,"ignore a late composition result and keep Visual mode in direct input");
+            ExpectImeMode(grid,"<Esc>/","c",true,"allow Japanese search input");
+            if (japanese) Check(NativeImeOpen(grid,true),"enable native IME in the search prompt");
+            ExpectImeMode(grid,"<Esc>","n",false,"close IME on leaving search");
+            ExpectImeMode(grid,"?","c",true,"allow Japanese in reverse search");
+            ExpectImeMode(grid,"<Esc>","n",false,"leave reverse search");
+            ExpectImeMode(grid,":","c",true,"allow Japanese in Ex command arguments");
+            ExpectImeMode(grid,"<Esc>i","i",true,"reenter Insert in direct input");
+            Check(!NativeImeOpen(grid),"start the next Insert session with IME off");
+            if (japanese) Check(NativeImeOpen(grid,true),"turn IME back on during a later Insert session");
+            ExpectImeMode(grid,"<C-r>=","c",true,"enter the expression prompt directly from Insert");
+            PumpUntil(() => !NativeImeOpen(grid),"return to direct input on switching from Insert to the expression prompt");
+            ExpectImeMode(grid,"<Esc>","i",true,"return from the expression prompt to Insert");
+            ExpectImeMode(grid,"<C-[>","n",false,"return to direct input with Ctrl-[");
+            Eval(n,"vim.api.nvim_open_term(0,{}); vim.cmd.startinsert()");
+            ExpectImeMode(grid,"","t",true,"allow IME in terminal input");
+            ExpectImeMode(grid,"<C-\\><C-n>","n",false,"lock IME in terminal Normal mode");
+            Rpc(n,"nvim_command","enew");
+        }
+
+        static void MousePointer(EditorWindow frame,EditorGrid grid) {
+            var n = grid.Engine;
+            var bounds = frame.Bounds;
+            frame.Size = frame.MinimumSize;
+            var point = Control.MousePosition;
+            // Put the test client under the pointer without moving the user's mouse.
+            var center = grid.PointToScreen(new Point(grid.Width/2,grid.Height/2));
+            frame.Location = new Point(bounds.X+point.X-center.X,bounds.Y+point.Y-center.Y);
+            frame.Opacity = 0.02; // A fully transparent window is excluded from Windows hit testing.
+            frame.TopMost = true;
+            try {
+                SetFocus(grid.Handle);
+                Rpc(n,"nvim_command","set mouse=");
+                ExpectImeMode(grid,"i","i",true,"enter Insert for mouse pointer input");
+                Cursor.Current = Cursors.IBeam;
+                SendMessage(grid.Handle,0x102,new IntPtr('a'),IntPtr.Zero);
+                var client = grid.PointToClient(Control.MousePosition);
+                var position = new IntPtr((client.Y << 16) | client.X);
+                Check(Cursor.Current == null,"hide the editor pointer on typed text with Neovim mouse input disabled");
+                SendMessage(grid.Handle,0x20,grid.Handle,new IntPtr(1)); // WM_SETCURSOR, HTCLIENT
+                SendMessage(grid.Handle,0x200,IntPtr.Zero,position); // same-position WM_MOUSEMOVE
+                Check(Cursor.Current == null,"keep a stationary pointer hidden");
+                SendMessage(grid.Handle,0x200,IntPtr.Zero,new IntPtr(position.ToInt64()+1));
+                Check(Cursors.IBeam.Equals(Cursor.Current),"restore the I-beam on mouse movement");
+                Until(() => (string)Rpc(n,"nvim_get_current_line") == "a","deliver text while the mouse pointer is hidden");
+                SendMessage(grid.Handle,0x10d,IntPtr.Zero,IntPtr.Zero);
+                Check(Cursor.Current == null,"hide the pointer when IME composition begins");
+                SendMessage(grid.Handle,0x10e,IntPtr.Zero,IntPtr.Zero);
+                Rpc(n,"nvim_command","set nomousehide");
+                PumpUntil(() => Cursors.IBeam.Equals(Cursor.Current),"restore a hidden pointer when mousehide is disabled");
+                SendMessage(grid.Handle,0x102,new IntPtr('b'),IntPtr.Zero);
+                Check(Cursors.IBeam.Equals(Cursor.Current),"keep the pointer visible with nomousehide");
+                Eval(n,"vim.o.mousehide=true; vim.api.nvim__redraw({flush=true})");
+                Application.DoEvents();
+                SendMessage(grid.Handle,0x100,new IntPtr((int)Keys.Left),IntPtr.Zero);
+                Check(Cursor.Current == null,"honor a live mousehide change on a navigation key");
+                SetFocus(IntPtr.Zero);
+                Check(Cursors.IBeam.Equals(Cursor.Current),"restore the pointer when the editor loses focus");
+                SetFocus(grid.Handle);
+                frame.Left = point.X+64;
+                var outsideCursor = Cursor.Current;
+                SendMessage(grid.Handle,0x102,new IntPtr('x'),IntPtr.Zero);
+                Check(Object.Equals(outsideCursor,Cursor.Current),"leave the pointer alone outside the editor");
+                n.Input("<Esc>");
+                Until(() => (string)Eval(n,"return vim.fn.mode()") == "n","finish mouse pointer input");
+                Rpc(n,"nvim_command","enew! | set mouse&");
+            } finally {
+                frame.TopMost = false;
+                frame.Opacity = 0;
+                frame.Bounds = bounds;
+            }
+        }
+
+        static void DropFiles(EditorGrid grid,string dir) {
+            var n = grid.Engine;
+            var target = (IDropTarget)grid;
+            var plain = new DragEventArgs(new DataObject("plain text"),0,0,0,DragDropEffects.Copy,DragDropEffects.None);
+            target.OnDragEnter(plain);
+            Check(plain.Effect == DragDropEffects.None,"ignore a text drag");
+            string first = Path.Combine(dir,"ドロップ [ab] % # $HOME.txt"), second = Path.Combine(dir,"次の 𠮷.txt");
+            File.WriteAllText(first,"first");
+            File.WriteAllText(second,"second");
+            File.WriteAllText(first.Replace("[ab]","a"),"other");
+            Eval(n,"vim.o.hidden=false; vim.api.nvim_set_current_line('unsaved'); vim.g.original_buf=vim.api.nvim_get_current_buf()");
+            var data = new DataObject(DataFormats.FileDrop,new[]{first,second});
+            var drag = new DragEventArgs(data,0,0,0,DragDropEffects.Copy | DragDropEffects.Move,DragDropEffects.None);
+            target.OnDragEnter(drag);
+            target.OnDragOver(drag);
+            Check(drag.Effect == DragDropEffects.Copy,"advertise a copy while dragging files");
+            target.OnDragDrop(drag);
+            PumpUntil(() => (string)Rpc(n,"nvim_get_current_line") == "first","open the first literal dropped path");
+            Check((bool)Rpc(n,"nvim_exec_lua",@"local path = ...
+                for _,b in ipairs(vim.api.nvim_list_bufs()) do
+                    if vim.bo[b].buflisted and vim.api.nvim_buf_get_name(b) == path then return true end
+                end
+                return false",new object[]{second}),"list the rest of the dropped files");
+            Check((bool)Eval(n,"return vim.bo[vim.g.original_buf].modified and vim.api.nvim_buf_get_lines(vim.g.original_buf,0,1,false)[1]=='unsaved' and #vim.api.nvim_list_wins()==2"),
+                "keep the original unsaved buffer in its window");
+            Eval(n,"vim.api.nvim_set_current_win(vim.fn.win_findbuf(vim.g.original_buf)[1])");
+            target.OnDragDrop(drag);
+            PumpUntil(() => (string)Rpc(n,"nvim_get_current_line") == "first" && Convert.ToInt32(Eval(n,"return #vim.api.nvim_list_wins()")) == 2,
+                "reuse the window when a file is dropped again");
+        }
+
+        static void PressF11(EditorGrid grid,bool repeat = false) {
+            // Posted keyboard messages go through WinForms command-key processing.
+            if (!PostMessage(grid.Handle,0x100,new IntPtr((int)Keys.F11),new IntPtr(repeat ? 0x40570001 : 0x00570001)))
+                throw new Exception("Cannot post F11");
+            Application.DoEvents();
+        }
+
+        static void Fullscreen(EditorWindow frame,EditorGrid grid) {
+            var state = frame.WindowState;
+            var normal = state == FormWindowState.Normal ? frame.Bounds : frame.RestoreBounds;
+            var monitor = Screen.FromControl(frame).Bounds;
+            var n = grid.Engine;
+            SetFocus(grid.Handle);
+            Eval(n,"vim.keymap.set('i','<F11>',function() vim.g.f11_received=true end)");
+            ExpectImeMode(grid,"i","i",true,"enter Insert before F11");
+            PressF11(grid);
+            Check(frame.FormBorderStyle == FormBorderStyle.None && grid.RectangleToScreen(grid.ClientRectangle) == monitor,
+                "fill the current monitor from "+state);
+            PumpUntil(() => (bool)Rpc(n,"nvim_exec_lua","local w,h=...; return vim.o.columns==w and vim.o.lines==h",
+                new object[]{grid.Columns,grid.Rows}),"resize the Neovim grid for fullscreen");
+            PressF11(grid,true);
+            Check(frame.FormBorderStyle == FormBorderStyle.None,"consume a held F11 without toggling again");
+            PressF11(grid);
+            Check(frame.FormBorderStyle == FormBorderStyle.Sizable && frame.WindowState == state &&
+                (state == FormWindowState.Normal ? frame.Bounds : frame.RestoreBounds) == normal,"restore the "+state+" window after F11");
+            Check(grid.Focused && (bool)Eval(n,"return vim.fn.mode()=='i' and not vim.g.f11_received"),
+                "keep editor focus and Insert mode while consuming F11");
+            ExpectImeMode(grid,"<Esc>","n",false,"return to Normal after the fullscreen test");
+            PressF11(grid);
+            Check(frame.FormBorderStyle == FormBorderStyle.None,"enter fullscreen in Normal mode before closing");
+        }
+
+        static void DropAndPlacement(string dir) {
+            string state = Path.Combine(dir,"placement","window-state.txt");
+            Rectangle normal;
+            using (var frame = new EditorWindow(Array.Empty<string>(),state)) {
+                var grid = ShowTestWindow(frame);
+                ImeModeChanges(grid);
+                MousePointer(frame,grid);
+                DropFiles(grid,dir);
+                var area = Screen.FromControl(frame).WorkingArea;
+                frame.Bounds = new Rectangle(area.X+25,area.Y+30,510,365);
+                normal = frame.Bounds;
+                Fullscreen(frame,grid);
+                frame.Close();
+                PumpUntil(() => (string)((Dictionary<string,object>)Rpc(grid.Engine,"nvim_get_mode"))["mode"] == "r?",
+                    "ask before closing a window with unsaved dropped-session edits");
+                grid.Engine.Input("<Esc>");
+                PumpUntil(() => !frame.IsDisposed && !frame.Text.StartsWith("終了の確認"),"cancel the close");
+                Check(frame.FormBorderStyle == FormBorderStyle.None,"remain fullscreen after cancelling an unsaved close");
+                Check(!File.Exists(state),"save placement only when the window closes");
+                grid.Engine.Notify("nvim_command","qa!");
+                PumpUntil(() => frame.IsDisposed,"close the first window through Neovim");
+            }
+            File.AppendAllText(Path.Combine(dir,"CONFIG","madobe-smoke","lua","config","madobe_config.lua"),
+                "vim.g.madobe_ime_in_cmdline=false\n");
+            using (var frame = new EditorWindow(Array.Empty<string>(),state)) {
+                var grid = ShowTestWindow(frame);
+                Check(frame.Bounds == normal && frame.WindowState == FormWindowState.Normal,"restore position and normal size on relaunch");
+                ExpectImeMode(grid,"i","i",true,"keep Insert enabled with command-line IME disabled");
+                ExpectImeMode(grid,"<C-r>=","c",false,"honor the command-line IME setting from init.lua");
+                ExpectImeMode(grid,"<Esc><Esc>","n",false,"leave the expression prompt");
+                frame.WindowState = FormWindowState.Maximized;
+                frame.WindowState = FormWindowState.Minimized;
+                grid.Engine.Notify("nvim_command","qa!");
+                PumpUntil(() => frame.IsDisposed,"close while minimized from maximized");
+            }
+            using (var frame = new EditorWindow(Array.Empty<string>(),state)) {
+                var grid = ShowTestWindow(frame);
+                Check(frame.WindowState == FormWindowState.Maximized,"relaunch maximized after closing while minimized");
+                Fullscreen(frame,grid);
+                frame.Close();
+                PumpUntil(() => frame.IsDisposed,"close fullscreen after entering from maximized");
+            }
+            using (var frame = new EditorWindow(Array.Empty<string>(),state)) {
+                ShowTestWindow(frame);
+                Check(frame.FormBorderStyle == FormBorderStyle.Sizable && frame.WindowState == FormWindowState.Maximized,
+                    "relaunch maximized with window borders after closing fullscreen");
+                frame.WindowState = FormWindowState.Normal;
+                Check(frame.Bounds == normal,"retain the normal bounds behind maximization");
+                frame.Close();
+                PumpUntil(() => frame.IsDisposed,"save normal bounds through the close button");
+            }
+            using (var frame = new Form()) {
+                File.WriteAllText(state,"-30000 -30000 700 450 0");
+                WindowPlacement.Restore(frame,state);
+                Check(Screen.FromRectangle(frame.Bounds).WorkingArea.Contains(frame.Bounds),"recover a window from a disconnected monitor");
+                File.WriteAllText(state,"incomplete");
+                var before = frame.Bounds;
+                WindowPlacement.Restore(frame,state);
+                Check(frame.Bounds == before,"ignore an incomplete placement record");
+            }
+        }
+
+        [STAThread] static int Main(string[] args) {
+            int exitCode = 0;
+            foreach (string part in new[]{"DATA","CONFIG","STATE","CACHE"})
+                Environment.SetEnvironmentVariable("XDG_"+part+"_HOME",Path.Combine(args[0],part));
+            Environment.SetEnvironmentVariable("NVIM_APPNAME","madobe-smoke");
+            using (var dispatch = new Control()) {
+                dispatch.CreateControl();
+                dispatch.BeginInvoke((Action)(() => {
+                    try { StartupPresentation(args[0]); CachedRowScrolling(); ProgrammingLigatures(args[0]); AttachToServer(args[0]); FontFamilyNames(); Candidates(); Editor(args[0]); NerdFont(args[0]); StartupArguments(args[0]); DropAndPlacement(args[0]); }
+                    catch (Exception ex) { Console.Error.WriteLine(ex); exitCode = 1; }
+                    finally { Application.ExitThread(); }
+                }));
+                Application.Run();
+            }
+            return exitCode;
+        }
+    }
+}
