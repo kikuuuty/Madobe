@@ -1,0 +1,541 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Globalization;
+using System.Windows.Forms;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading.Tasks;
+
+namespace Madobe {
+    internal sealed partial class EditorGrid : Control {
+        struct Cell { public string Text; public int Style; }
+        enum UnderlineStyle { None, Single, Curl, Double }
+        sealed class Style {
+            public Color Fore, Back, Special;
+            public bool Reverse, Strikethrough;
+            public UnderlineStyle Underline;
+            public FontStyle FontStyle;
+        }
+        Cell[,] cells = new Cell[1,1];
+        // Only cell text, highlight IDs and grid width determine the ASCII spans.
+        List<string>[] asciiRuns = new List<string>[1];
+        readonly StringBuilder runText = new StringBuilder();
+        readonly Dictionary<int,Style> styles = new Dictionary<int,Style>();
+        readonly GridFont regularFont = new GridFont(), wideFont = new GridFont(), nerdFont = new GridFont();
+        readonly HashSet<FontStyle> fixedPitchStyles = new HashSet<FontStyle>();
+        readonly Dictionary<Color,TextureBrush> curls = new Dictionary<Color,TextureBrush>();
+        readonly HashSet<int> dirtyRows = new HashSet<int>();
+        Color fore = Color.FromArgb(219,227,237), back = Color.FromArgb(20,22,26);
+        static readonly Color DefaultFullWidthCursor = Color.FromArgb(255,180,84);
+        Color halfWidthCursor = Color.Empty, fullWidthCursor = DefaultFullWidthCursor;
+        bool fullWidthInput;
+        Color ImeCursorColor { get { return fullWidthInput ? fullWidthCursor : halfWidthCursor; } }
+        int row, col, cw = 9, ch = 21;
+        int lineThickness = 1, underlineY;
+        int lineSpace;
+        bool dirtyAll = true, nativeMouse, busy;
+        bool mouseHide = true;
+        bool ligatures = true;
+        Point? hiddenPointerAt;
+        string cursorShape = "block";
+        int cursorMode, cursorPercentage;
+        readonly Timer blinkTimer = new Timer();
+        int blinkWait, blinkOn, blinkOff;
+        bool blinkHidden;
+        object[] cursorStyles = new object[0];
+        public Nvim Engine;
+        bool receivedGridLine;
+        readonly TaskCompletionSource<bool> firstFrame = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        public Task FirstFrame { get { return firstFrame.Task; } }
+        public event Action GeometryChanged;
+        public event Action<string> TitleChanged;
+        public int Columns { get { return Math.Max(12,ClientSize.Width / cw); } }
+        public int Rows { get { return Math.Max(3,ClientSize.Height / ch); } }
+        public EditorGrid() {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.Selectable,true);
+            BackColor = back; TabStop = true; Cursor = Cursors.IBeam;
+            ImeMode = ImeMode.Disable;
+            blinkTimer.Tick += (o,e) => {
+                blinkHidden = !blinkHidden;
+                blinkTimer.Interval = blinkHidden ? blinkOff : blinkOn;
+                InvalidateCursor();
+            };
+        }
+        protected override void OnHandleCreated(EventArgs e) { base.OnHandleCreated(e); MeasureGrid(); }
+        public void MeasureGrid() {
+            if (!IsHandleCreated) return;
+            using (var g = CreateGraphics()) {
+                float points = regularFont.Points ?? 12;
+                regularFont.Rebuild(g.DpiY,points,"Consolas");
+                wideFont.Rebuild(g.DpiY,points);
+                nerdFont.Rebuild(g.DpiY,points);
+                var normal = regularFont.Faces[FontStyle.Regular];
+                var size = TextRenderer.MeasureText(g,"M",normal,Size.Empty,TextFormatFlags.NoPadding);
+                cw = Math.Max(1,size.Width);
+                ch = Math.Max(1,size.Height + (int)Math.Round(lineSpace*g.DpiY/96));
+                lineThickness = Math.Max(1,Math.Min(ch/4,(int)Math.Round(normal.Size / 16f)));
+                // TextRenderer centers the font vertically within the row, including extra linespace.
+                underlineY = Math.Max(0,Math.Min(ch-lineThickness,(ch+size.Height)/2-2*lineThickness));
+                ClearCurls();
+                fixedPitchStyles.Clear();
+                foreach (var pair in regularFont.Faces)
+                    if (FitsAsciiCells(g,pair.Value)) fixedPitchStyles.Add(pair.Key);
+            }
+            pageRows = 0;
+            Invalidate(); PositionIme();
+            if (GeometryChanged != null) GeometryChanged();
+        }
+        protected override void OnSizeChanged(EventArgs e) {
+            base.OnSizeChanged(e);
+            PositionIme();
+            if (GeometryChanged != null) GeometryChanged();
+        }
+        static int I(object x) { return Convert.ToInt32(x); }
+        static Color Rgb(object value) {
+            int n = I(value);
+            return n < 0 ? Color.Empty : Color.FromArgb((n>>16)&255,(n>>8)&255,n&255);
+        }
+        static Color Attr(Dictionary<string,object> map,string key) { return map.ContainsKey(key) ? Rgb(map[key]) : Color.Empty; }
+        static bool Flag(Dictionary<string,object> map,string key) { return map.ContainsKey(key) && Object.Equals(map[key],true); }
+        static UnderlineStyle ReadUnderline(Dictionary<string,object> map) {
+            if (Flag(map,"undercurl")) return UnderlineStyle.Curl;
+            if (Flag(map,"underdouble")) return UnderlineStyle.Double;
+            return Flag(map,"underline") ? UnderlineStyle.Single : UnderlineStyle.None;
+        }
+        void SetCell(int r,int c,Cell value) {
+            if (asciiRuns[r] != null && (cells[r,c].Style != value.Style || cells[r,c].Text != value.Text))
+                asciiRuns[r] = null;
+            cells[r,c] = value;
+        }
+        void Mark(int r) { if (r >= 0 && r < cells.GetLength(0)) dirtyRows.Add(r); }
+        void InvalidateCursor() {
+            // Preedit can shift horizontally at the window edge, but stays on one grid row.
+            Invalidate(new Rectangle(0,PreeditOrigin().Y,Width,ch));
+        }
+        internal static Color ParseColor(object value,Color fallback) {
+            string hex = value as string;
+            int rgb;
+            if (hex == null || hex.Length != 7 || hex[0] != '#' ||
+                !Int32.TryParse(hex.Substring(1),NumberStyles.AllowHexSpecifier,CultureInfo.InvariantCulture,out rgb))
+                return fallback;
+            return Rgb(rgb);
+        }
+        public void SetCursorColors(object halfWidth,object fullWidth) {
+            halfWidthCursor = ParseColor(halfWidth,Color.Empty);
+            fullWidthCursor = ParseColor(fullWidth,DefaultFullWidthCursor);
+            InvalidateCursor();
+        }
+        public void Redraw(object[] batch) {
+            foreach (object[] group in batch) {
+                string name = (string)group[0];
+                for (int j=1; j<group.Length; j++) UpdateGrid(name,(object[])group[j]);
+            }
+        }
+        void UpdateGrid(string name,object[] p) {
+            switch (name) {
+                case "set_title":
+                    if (TitleChanged != null) TitleChanged((string)p[0]);
+                    break;
+                case "option_set":
+                    if ((string)p[0] == "mousehide") {
+                        mouseHide = (bool)p[1];
+                        if (!mouseHide) ShowMousePointer();
+                    }
+                    if ((string)p[0] == "ambiwidth" || (string)p[0] == "emoji") RemeasurePreedit();
+                    if ((string)p[0] == "guifont" && regularFont.Configure((string)p[1])) MeasureGrid();
+                    if ((string)p[0] == "guifontwide" && wideFont.Configure((string)p[1])) MeasureGrid();
+                    if ((string)p[0] == "linespace" && I(p[1]) != lineSpace) {
+                        lineSpace = Math.Max(-20,Math.Min(100,I(p[1])));
+                        MeasureGrid();
+                    }
+                    break;
+                case "grid_resize":
+                    int w = I(p[1]), h = I(p[2]);
+                    if (h != cells.GetLength(0) || w != cells.GetLength(1)) {
+                        var next = new Cell[h,w];
+                        for (int r=0; r<Math.Min(h,cells.GetLength(0)); r++)
+                            for (int c=0; c<Math.Min(w,cells.GetLength(1)); c++) next[r,c] = cells[r,c];
+                        if (w == cells.GetLength(1)) Array.Resize(ref asciiRuns,h);
+                        else asciiRuns = new List<string>[h];
+                        cells = next;
+                    }
+                    dirtyAll = true; break;
+                case "grid_clear":
+                    Array.Clear(cells,0,cells.Length);
+                    Array.Clear(asciiRuns,0,asciiRuns.Length);
+                    dirtyAll = true; break;
+                case "grid_cursor_goto":
+                    if (row != I(p[1]) || col != I(p[2])) {
+                        Mark(row); row = I(p[1]); col = I(p[2]); Mark(row);
+                        RestartCursorBlink();
+                        RemeasurePreedit();
+                    }
+                    break;
+                case "grid_line":
+                    int y = I(p[1]), x = I(p[2]), hl = 0;
+                    if (y < 0 || y >= cells.GetLength(0)) break;
+                    foreach (object[] cell in (object[])p[3]) {
+                        if (cell.Length >= 2) hl = I(cell[1]);
+                        int repeat = cell.Length > 2 ? I(cell[2]) : 1;
+                        var value = new Cell { Text = (string)cell[0], Style = hl };
+                        for (int i=0; i<repeat && x<cells.GetLength(1); i++,x++) SetCell(y,x,value);
+                    }
+                    receivedGridLine = true;
+                    Mark(y); break;
+                case "grid_scroll":
+                    int top = I(p[1]), bot = I(p[2]), left = I(p[3]), right = I(p[4]), dy = I(p[5]), dx = I(p[6]);
+                    bool wholeRows = left == 0 && right == cells.GetLength(1) && dx == 0;
+                    for (int ri=top; ri<bot; ri++) {
+                        int r = dy < 0 ? bot-1-(ri-top) : ri;
+                        int source = r+dy;
+                        if (wholeRows && source>=top && source<bot) {
+                            Array.Copy(cells,source*right,cells,r*right,right);
+                            asciiRuns[r] = asciiRuns[source];
+                        } else {
+                            for (int ci=left; ci<right; ci++) {
+                                int c = dx < 0 ? right-1-(ci-left) : ci;
+                                SetCell(r,c,source>=top && source<bot && c+dx>=left && c+dx<right ? cells[source,c+dx] : new Cell());
+                            }
+                        }
+                        Mark(r);
+                    }
+                    break;
+                case "default_colors_set":
+                    var fg = Rgb(p[0]); var bg = Rgb(p[1]);
+                    if (!fg.IsEmpty) fore = fg;
+                    if (!bg.IsEmpty) back = BackColor = bg;
+                    dirtyAll = true; break;
+                case "hl_attr_define":
+                    var map = (Dictionary<string,object>)p[1];
+                    styles[I(p[0])] = new Style { Fore = Attr(map,"foreground"), Back = Attr(map,"background"),
+                        Special = Attr(map,"special"), Reverse = Flag(map,"reverse") || Flag(map,"standout"),
+                        FontStyle = (Flag(map,"bold") ? FontStyle.Bold : 0) | (Flag(map,"italic") ? FontStyle.Italic : 0),
+                        Underline = ReadUnderline(map), Strikethrough = Flag(map,"strikethrough") };
+                    break;
+                case "mode_info_set":
+                    cursorStyles = (bool)p[0] ? (object[])p[1] : Array.Empty<object>();
+                    ApplyCursorStyle(cursorMode); break;
+                case "mode_change":
+                    SetEditorImeMode((string)p[0]);
+                    ApplyCursorStyle(I(p[1])); break;
+                case "mouse_on": nativeMouse = true; break;
+                case "mouse_off": nativeMouse = false; break;
+                case "busy_start": busy = true; RestartCursorBlink(); Mark(row); break;
+                case "busy_stop": busy = false; RestartCursorBlink(); Mark(row); break;
+                case "flush":
+                    if (dirtyAll || ImeActive) Invalidate();
+                    else foreach (int r in dirtyRows) Invalidate(new Rectangle(0,r*ch,Width,ch));
+                    dirtyAll = false; dirtyRows.Clear(); PositionIme();
+                    // A bootstrap flush may only set options and allocate an empty grid.
+                    if (receivedGridLine && !FirstFrame.IsCompleted) firstFrame.SetResult(true);
+                    break;
+            }
+        }
+        static int CursorNumber(Dictionary<string,object> info,string key) {
+            object value;
+            return info != null && info.TryGetValue(key,out value) ? I(value) : 0;
+        }
+        void ApplyCursorStyle(int mode) {
+            var info = mode >= 0 && mode < cursorStyles.Length ? cursorStyles[mode] as Dictionary<string,object> : null;
+            cursorShape = info != null && info.ContainsKey("cursor_shape") ? (string)info["cursor_shape"] : "block";
+            cursorPercentage = Math.Max(0,Math.Min(100,CursorNumber(info,"cell_percentage")));
+            Mark(row);
+            int wait = CursorNumber(info,"blinkwait"), on = CursorNumber(info,"blinkon"), off = CursorNumber(info,"blinkoff");
+            if (mode == cursorMode && wait == blinkWait && on == blinkOn && off == blinkOff) return;
+            cursorMode = mode;
+            blinkWait = wait; blinkOn = on; blinkOff = off;
+            RestartCursorBlink();
+        }
+        void RestartCursorBlink() {
+            blinkTimer.Stop();
+            if (blinkHidden) {
+                blinkHidden = false;
+                InvalidateCursor();
+            }
+            if (blinkWait > 0 && blinkOn > 0 && blinkOff > 0 && !busy && Focused && !Disposing) {
+                blinkTimer.Interval = blinkWait;
+                blinkTimer.Start();
+            }
+        }
+        int CursorThickness(int extent) { return Math.Max(1,(extent*cursorPercentage+50)/100); }
+        public void SetLigatures(bool enabled) {
+            if (ligatures == enabled) return;
+            ligatures = enabled;
+            Invalidate();
+        }
+        public void SetNerdFont(string value) {
+            if (!nerdFont.Configure(value) || !IsHandleCreated) return;
+            using (var g = CreateGraphics()) nerdFont.Rebuild(g.DpiY,regularFont.Points ?? 12);
+            Invalidate();
+        }
+        Font CellFont(FontStyle style,bool wide,string glyph = null) {
+            var textFont = wide && wideFont.Faces.Count != 0 ? wideFont : regularFont;
+            return (nerdFont.SuppliesIcon(style,glyph,textFont) ? nerdFont : textFont).Faces[style];
+        }
+        const TextFormatFlags TextFlags = TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.PreserveGraphicsClipping;
+        bool FitsAsciiCells(Graphics g,Font font) {
+            // Only batch a run when GDI naturally advances by exactly one grid cell.
+            for (char c=' '; c<127; c++)
+                if (TextRenderer.MeasureText(g,c.ToString(),font,Size.Empty,TextFlags).Width != cw) return false;
+            return true;
+        }
+        static bool SingleAscii(string text) { return text==null || (text.Length==1 && text[0]>=' ' && text[0]<127); }
+        string GetAsciiRun(int r,int start,int index) {
+            // Paint visits runs from the first column, including when only part of a row is exposed.
+            var runs = asciiRuns[r];
+            if (runs == null) asciiRuns[r] = runs = new List<string>();
+            if (index < runs.Count) return runs[index];
+
+            int width = cells.GetLength(1);
+            var first = cells[r,start];
+            string text = first.Text ?? " ";
+            runText.Clear().Append(text);
+            for (int c=start+1; c<width; c++) {
+                var next = cells[r,c];
+                if (next.Style != first.Style || !SingleAscii(next.Text)) break;
+                if (c+1<width && cells[r,c+1].Text == "") break;
+                runText.Append(next.Text ?? " ");
+            }
+            if (runText.Length > 1) text = runText.ToString();
+            runs.Add(text);
+            return text;
+        }
+        void ClearCurls() {
+            foreach (var brush in curls.Values) brush.Dispose();
+            curls.Clear();
+        }
+        TextureBrush CurlBrush(Color color) {
+            TextureBrush brush;
+            if (curls.TryGetValue(color,out brush)) return brush;
+            if (curls.Count >= 32) ClearCurls();
+            // A tile is one row tall and anchored at the grid origin. Cell boundaries,
+            // cursor positions and repaint clips never restart the wave.
+            int halfWave = 4*lineThickness;
+            float low = underlineY+(lineThickness-1)/2f, high = Math.Max(0,low-2*lineThickness);
+            using (var tile = new Bitmap(2*halfWave,ch)) {
+                using (var canvas = Graphics.FromImage(tile))
+                using (var pen = new Pen(color,lineThickness)) {
+                    canvas.SmoothingMode = SmoothingMode.AntiAlias;
+                    canvas.DrawCurve(pen,new[]{new PointF(-halfWave,low),new PointF(0,high),new PointF(halfWave,low),
+                        new PointF(2*halfWave,high),new PointF(3*halfWave,low)});
+                }
+                brush = new TextureBrush(tile,WrapMode.Tile);
+            }
+            curls.Add(color,brush);
+            return brush;
+        }
+        void DrawDecorations(Graphics g,Rectangle rect,Style style,Color foreground) {
+            Color ink = style.Special.IsEmpty ? foreground : style.Special;
+            if (style.Underline == UnderlineStyle.Curl) {
+                int top = Math.Max(0,underlineY-2*lineThickness-1);
+                int bottom = Math.Min(ch,underlineY+lineThickness+1);
+                g.FillRectangle(CurlBrush(ink),rect.Left,rect.Top+top,rect.Width,bottom-top);
+                if (!style.Strikethrough) return;
+            }
+            using (var brush = new SolidBrush(ink)) {
+                if (style.Strikethrough)
+                    g.FillRectangle(brush,rect.Left,rect.Top+(ch-lineThickness)/2,rect.Width,lineThickness);
+                if (style.Underline == UnderlineStyle.Single || style.Underline == UnderlineStyle.Double)
+                    g.FillRectangle(brush,rect.Left,rect.Top+underlineY,rect.Width,lineThickness);
+                if (style.Underline == UnderlineStyle.Double && underlineY >= 2*lineThickness)
+                    g.FillRectangle(brush,rect.Left,rect.Top+underlineY-2*lineThickness,rect.Width,lineThickness);
+            }
+        }
+        void DrawCellText(Graphics g,string text,FontStyle style,bool wide,Rectangle rect,Color ink) {
+            if (!String.IsNullOrWhiteSpace(text))
+                TextRenderer.DrawText(g,text,CellFont(style,wide,text),rect,ink,TextFlags);
+        }
+        void DrawCursor(Graphics g,Rectangle runRect,LigatureFont.Run shaped,bool wide,Style style,Color fg,Color bg) {
+            var caret = new Rectangle(col*cw,runRect.Top,wide ? 2*cw : cw,ch);
+            Color cursorColor = ImeCursorColor;
+            if (cursorShape == "block") {
+                Color fill = cursorColor.IsEmpty ? fg : cursorColor;
+                Color ink = cursorColor.IsEmpty ? bg :
+                    (299*fill.R + 587*fill.G + 114*fill.B >= 128000 ? Color.Black : Color.White);
+                using (var b = new SolidBrush(fill)) g.FillRectangle(b,caret);
+                // Clip the original glyphs so moving into a ligature only recolors one cell.
+                if (shaped == null || !shaped.Draw(g,runRect,caret,ink))
+                    DrawCellText(g,cells[row,col].Text,style == null ? FontStyle.Regular : style.FontStyle,wide,caret,ink);
+                if (style != null && (style.Underline != UnderlineStyle.None || style.Strikethrough))
+                    DrawDecorations(g,caret,style,ink);
+            } else using (var b = new SolidBrush(cursorColor.IsEmpty ? fore : cursorColor)) {
+                if (cursorShape == "horizontal") {
+                    int height = CursorThickness(ch);
+                    g.FillRectangle(b,caret.Left,caret.Bottom-height,caret.Width,height);
+                } else g.FillRectangle(b,caret.Left,caret.Top,CursorThickness(cw),ch);
+            }
+        }
+        protected override void OnPaint(PaintEventArgs e) {
+            base.OnPaint(e);
+            if (regularFont.Faces.Count == 0) return;
+            var g = e.Graphics;
+            int width = cells.GetLength(1);
+            int rightEdge = ClientSize.Width;
+            for (int r=Math.Max(0,e.ClipRectangle.Top/ch); r<Math.Min(cells.GetLength(0),1+e.ClipRectangle.Bottom/ch); r++) {
+                int asciiIndex = 0;
+                for (int c=0; c<width;) {
+                    Cell cell = cells[r,c];
+                    Style s; styles.TryGetValue(cell.Style,out s);
+                    Color fg = s == null || s.Fore.IsEmpty ? fore : s.Fore;
+                    Color bg = s == null || s.Back.IsEmpty ? back : s.Back;
+                    if (s != null && s.Reverse) { var tmp=fg; fg=bg; bg=tmp; }
+                    bool wide = c+1<width && cells[r,c+1].Text == "" && !String.IsNullOrEmpty(cell.Text);
+                    int span = wide ? 2 : 1;
+                    string displayed=cell.Text;
+                    var fontStyle = s == null ? FontStyle.Regular : s.FontStyle;
+                    bool fixedPitch = fixedPitchStyles.Contains(fontStyle);
+                    // TextRenderer itself can substitute glyphs in an ASCII run. Draw separate cells when disabled.
+                    if (ligatures && !wide && SingleAscii(displayed)) {
+                        displayed = GetAsciiRun(r,c,asciiIndex++);
+                        span = displayed.Length;
+                    }
+                    var rect = new Rectangle(c*cw,r*ch,span*cw,ch);
+                    if (bg != back) {
+                        // The last cell's background covers any remaining client pixels.
+                        int right = c+span == width ? Math.Max(rect.Right,rightEdge) : rect.Right;
+                        using (var b = new SolidBrush(bg)) g.FillRectangle(b,rect.Left,rect.Top,right-rect.Left,ch);
+                    }
+                    LigatureFont.Run shaped = null;
+                    if (!String.IsNullOrWhiteSpace(displayed)) {
+                        if (!wide && span>1) {
+                            shaped = regularFont.Ligatures(fontStyle).Shape(g,displayed,cw);
+                            if (shaped != null && !shaped.Draw(g,rect,rect,fg)) shaped = null;
+                        }
+                        if (shaped == null) {
+                            if (wide || span == 1 || fixedPitch) DrawCellText(g,displayed,fontStyle,wide,rect,fg);
+                            else for (int i=0; i<span; i++)
+                                DrawCellText(g,cells[r,c+i].Text,fontStyle,false,new Rectangle((c+i)*cw,rect.Top,cw,ch),fg);
+                        }
+                    }
+                    if (s != null && (s.Underline != UnderlineStyle.None || s.Strikethrough)) DrawDecorations(g,rect,s,fg);
+                    if (r == row && col>=c && col<c+span && (!wide || col==c) && !blinkHidden && Focused && !busy && !ImeActive)
+                        DrawCursor(g,rect,shaped,wide,s,fg,bg);
+                    c += span;
+                }
+            }
+            PaintIme(g);
+        }
+        [DllImport("user32")] static extern IntPtr WindowFromPoint(Point point);
+        void HideMousePointer() {
+            if (!mouseHide || hiddenPointerAt.HasValue || !Focused) return;
+            var point = MousePosition;
+            if (WindowFromPoint(point) != Handle) return;
+            hiddenPointerAt = point;
+            Cursor.Current = null;
+        }
+        void ShowMousePointer() {
+            if (!hiddenPointerAt.HasValue) return;
+            hiddenPointerAt = null;
+            if (IsHandleCreated && WindowFromPoint(MousePosition) == Handle) Cursor.Current = Cursor;
+        }
+        void MouseInput(string button,string action,MouseEventArgs e) {
+            if (button == null || Engine == null || !nativeMouse || ImeActive) return;
+            string mod = ((ModifierKeys & Keys.Control) != 0 ? "C-" : "") + ((ModifierKeys & Keys.Shift) != 0 ? "S-" : "") + ((ModifierKeys & Keys.Alt) != 0 ? "A-" : "");
+            Engine.Notify("nvim_input_mouse",button,action,mod,0,Math.Max(0,Math.Min(cells.GetLength(0)-1,e.Y/ch)),Math.Max(0,Math.Min(cells.GetLength(1)-1,e.X/cw)));
+        }
+        static string ButtonName(MouseButtons button) {
+            switch (button) {
+                case MouseButtons.Left: return "left";
+                case MouseButtons.Middle: return "middle";
+                case MouseButtons.Right: return "right";
+                case MouseButtons.XButton1: return "x1";
+                case MouseButtons.XButton2: return "x2";
+                default: return null;
+            }
+        }
+        bool imeMouseDown;
+        protected override void OnMouseDown(MouseEventArgs e) {
+            ShowMousePointer();
+            base.OnMouseDown(e);
+            Focus();
+            imeMouseDown = ImeActive;
+            if (imeMouseDown) {
+                if (e.Button == MouseButtons.Left) SelectCandidate(e.Location);
+            } else MouseInput(ButtonName(e.Button),"press",e);
+        }
+        protected override void OnMouseUp(MouseEventArgs e) {
+            base.OnMouseUp(e);
+            if (!imeMouseDown) MouseInput(ButtonName(e.Button),"release",e);
+            imeMouseDown = false;
+        }
+        protected override void OnMouseMove(MouseEventArgs e) {
+            // Windows can send WM_MOUSEMOVE again at the same screen position.
+            if (hiddenPointerAt.HasValue && hiddenPointerAt.Value != PointToScreen(e.Location)) ShowMousePointer();
+            base.OnMouseMove(e);
+            if (!imeMouseDown && e.Button != MouseButtons.None) MouseInput(ButtonName(e.Button),"drag",e);
+        }
+        protected override void OnMouseLeave(EventArgs e) { ShowMousePointer(); base.OnMouseLeave(e); }
+        protected override void OnMouseWheel(MouseEventArgs e) {
+            ShowMousePointer();
+            base.OnMouseWheel(e);
+            MouseInput("wheel",e.Delta>0 ? "up" : "down",e);
+        }
+        protected override bool IsInputKey(Keys keyData) { return true; }
+        protected override bool IsInputChar(char c) { return true; }
+        [DllImport("user32")] static extern uint MapVirtualKeyW(uint code,uint mapType);
+        protected override void OnKeyDown(KeyEventArgs e) {
+            base.OnKeyDown(e);
+            // Windows marks keystrokes claimed by the IME as VK_PROCESSKEY. Candidate
+            // visibility is independent of whether this particular key was consumed.
+            if (Engine == null || e.KeyData == (Keys.Alt|Keys.F4)) return;
+            if (e.KeyCode == Keys.ProcessKey) {
+                if (AcceptsIme) HideMousePointer();
+                return;
+            }
+            string key;
+            switch (e.KeyCode) {
+                case Keys.Escape: key="Esc"; break; case Keys.Return: key="CR"; break;
+                case Keys.Back: key="BS"; break; case Keys.Tab: key="Tab"; break;
+                case Keys.Left: key="Left"; break; case Keys.Right: key="Right"; break;
+                case Keys.Up: key="Up"; break; case Keys.Down: key="Down"; break;
+                case Keys.Home: key="Home"; break; case Keys.End: key="End"; break;
+                case Keys.PageUp: key="PageUp"; break; case Keys.PageDown: key="PageDown"; break;
+                case Keys.Insert: key="Insert"; break; case Keys.Delete: key="Del"; break;
+                default:
+                    if (e.KeyCode>=Keys.F1 && e.KeyCode<=Keys.F24) key="F"+(e.KeyValue-(int)Keys.F1+1).ToString(CultureInfo.InvariantCulture);
+                    else if ((e.Control || e.Alt) && !(e.Control && e.Alt) && e.KeyCode>=Keys.A && e.KeyCode<=Keys.Z) key=Char.ToLowerInvariant((char)e.KeyCode).ToString();
+                    else if (e.Control && e.KeyCode==Keys.Space) key="Space";
+                    else if (e.Control && !e.Alt && e.KeyCode>=Keys.D0 && e.KeyCode<=Keys.D9) key=((char)e.KeyCode).ToString();
+                    else if ((e.Control || e.Alt) && !(e.Control && e.Alt) &&
+                        e.KeyValue >= (int)Keys.OemSemicolon && e.KeyValue <= (int)Keys.OemBackslash) {
+                        // VK_OEM_* depends on the keyboard layout (including the Japanese JIS layout).
+                        uint mapped = MapVirtualKeyW((uint)e.KeyValue,2);
+                        if (mapped < 33 || mapped > 126) return;
+                        key = ((char)mapped).ToString();
+                    }
+                    else return;
+                    break;
+            }
+            HideMousePointer();
+            RestartCursorBlink();
+            Engine.Input("<"+(e.Control?"C-":"")+(e.Alt?"A-":"")+(e.Shift?"S-":"")+key+">");
+            e.SuppressKeyPress=true;
+        }
+        char high;
+        protected override void OnKeyPress(KeyPressEventArgs e) {
+            base.OnKeyPress(e);
+            if (Engine == null) return;
+            e.Handled=true;
+            HideMousePointer();
+            if (Char.IsHighSurrogate(e.KeyChar)) { high=e.KeyChar; return; }
+            string value = Char.IsLowSurrogate(e.KeyChar) && high!=0 ? new string(new[]{high,e.KeyChar}) : e.KeyChar.ToString();
+            high='\0';
+            RestartCursorBlink();
+            Engine.CommitText(value);
+        }
+        protected override void Dispose(bool disposing) {
+            if (disposing) {
+                ShowMousePointer();
+                blinkTimer.Dispose();
+                firstFrame.TrySetCanceled();
+                ClearCurls();
+                regularFont.Dispose();
+                wideFont.Dispose();
+                nerdFont.Dispose();
+            }
+            base.Dispose(disposing);
+        }
+    }
+}
