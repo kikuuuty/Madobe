@@ -2,9 +2,17 @@
 
 Windows 11 x64 向けの、C# で書いた軽量な Neovim GUI です。起動するとウィンドウ全体が Neovim の編集画面になります。普段の `init.lua`、プラグイン、配色、キーマップを使えます。
 
-## 起動
+## インストール
 
-Neovim 0.11 以降の `nvim.exe` を PATH に入れ、`bin\madobe.exe` を起動します。別の Neovim を使う場合は、環境変数 `MADOBE_NVIM` に実行ファイルのパスを指定します。配布時は `madobe.exe.config` を実行ファイルの隣に置いてください。
+Windows 11 x64 用のインストーラーは、最新版のリリースページの「Assets」にある `Madobe-<バージョン>-Setup-x64.exe` です。[GitHub Releases からダウンロード](https://github.com/kikuuuty/Madobe/releases/latest)
+
+Madobe は別途インストールした Neovim を使用します。Neovim 0.11 以降の `nvim.exe` を PATH に入れるか、環境変数 `MADOBE_NVIM` に実行ファイルのパスを指定してください。
+
+`Madobe-<バージョン>-Setup-x64.exe` をダブルクリックしてインストールし、スタートメニューから「Madobe」を起動します。管理者権限は不要です。既定のインストール先は `%LOCALAPPDATA%\Programs\Madobe` です。更新するときは新しいセットアップを実行し、削除するときは Windows の「設定」→「アプリ」→「インストールされているアプリ」から「Madobe」を選びます。
+
+## コマンドラインからの起動
+
+以下はソースからビルドした場合の例です。インストール版では `.\bin\madobe.exe` の代わりに `& "$env:LOCALAPPDATA\Programs\Madobe\madobe.exe"` を使えます。手動で配置するときは `madobe.exe.config` を実行ファイルの隣に置いてください。
 
 ```powershell
 .\bin\madobe.exe
@@ -132,3 +140,13 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\smoke.ps1
 ```
 
 スモークテストは一時ディレクトリに設定を分離して Neovim を起動します。補完の確定後に日本語を再入力し、遅れて IME の候補通知が届いても文字入力と保存確認のキャンセルができることを検証します。候補ページの描画と配置、日本語パス、フォント変更、リサイズ、長い確定文字列、保存、Undo、検索欄への入力も対象です。環境変数 `MADOBE_TEST_BLINK` にインストール済みの `blink.cmp` のフォルダーを指定すると、そのプラグインでも Tab と Enter を使った補完を検証します。
+
+## インストーラーの配布
+
+セットアップのバージョンは `app.manifest` の `assemblyIdentity` で指定します。Inno Setup 7 をインストールして次を実行すると、`bin\Madobe-<バージョン>-Setup-x64.exe` が生成されます。コンパイラーを別の場所に置いた場合は `-IsccPath` で `ISCC.exe` を指定できます。
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\build-installer.ps1
+```
+
+更新版を公開するときは、ビルドに使用したコミットに `v<バージョン>` のタグを付けて GitHub に push します。GitHub Releases でそのタグを選び、生成された EXE を添付して公開すると、上のダウンロードリンクから最新版を取得できます。
