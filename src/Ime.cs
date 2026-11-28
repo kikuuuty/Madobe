@@ -379,6 +379,7 @@ namespace Madobe {
         }
 
         protected override void OnLostFocus(EventArgs e) {
+            wheelRemainder = 0;
             ShowMousePointer();
             base.OnLostFocus(e);
             blinkTimer.Stop();
@@ -401,6 +402,7 @@ namespace Madobe {
                     break;
                 case WmImeStart:
                     if (!AcceptsIme) return;
+                    wheelRemainder = 0;
                     HideMousePointer();
                     Composing = true;
                     RestartCursorBlink();

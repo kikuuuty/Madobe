@@ -1,4 +1,5 @@
 using System;
+using System.ComponentModel;
 using System.IO;
 using System.IO.Pipes;
 using System.Diagnostics;
@@ -20,6 +21,7 @@ namespace Madobe {
         public event Action<string,object[]> Notification;
         public event Action<string> Stopped;
         string lastError = "";
+        const string RequiredVersion = "Neovim 0.11 以降";
         static void AppendArgument(StringBuilder commandLine,string argument) {
             // ProcessStartInfo on .NET Framework takes one Windows command-line string.
             commandLine.Append(" \"");
@@ -38,13 +40,26 @@ namespace Madobe {
         public void Start(string directory, params string[] arguments) {
             var args = new StringBuilder("--embed");
             foreach (string argument in arguments) AppendArgument(args,argument);
+            string configured = Environment.GetEnvironmentVariable("MADOBE_NVIM");
+            string executable = configured ?? "nvim.exe";
+            if (String.IsNullOrWhiteSpace(executable))
+                throw new IOException("MADOBE_NVIM に "+RequiredVersion+" の nvim.exe のフルパスを指定するか、設定を解除してください。");
             process = new Process();
-            process.StartInfo = new ProcessStartInfo(Environment.GetEnvironmentVariable("MADOBE_NVIM") ?? "nvim.exe",args.ToString()) {
+            process.StartInfo = new ProcessStartInfo(executable,args.ToString()) {
                 WorkingDirectory = directory, UseShellExecute = false, CreateNoWindow = true,
                 RedirectStandardOutput = true, RedirectStandardInput = true, RedirectStandardError = true
             };
             process.ErrorDataReceived += (o,e) => { if (!String.IsNullOrWhiteSpace(e.Data)) lastError = e.Data; };
-            process.Start();
+            try { process.Start(); }
+            catch (Win32Exception ex) {
+                bool missing = ex.NativeErrorCode == 2 || ex.NativeErrorCode == 3; // File or path not found.
+                string heading = missing ? "Neovim の実行ファイルが見つかりません。" : "Neovim を起動できませんでした。";
+                string guide = configured == null
+                    ? "PowerShell で where.exe nvim.exe を実行し、"+RequiredVersion+" の bin フォルダーが PATH にあるか確認してください。"
+                    : "MADOBE_NVIM に "+RequiredVersion+" の nvim.exe のフルパスを指定するか、設定を解除して PATH を使用してください。";
+                string source = configured == null ? "起動対象: nvim.exe" : "MADOBE_NVIM = "+configured;
+                throw new IOException(heading+Environment.NewLine+source+Environment.NewLine+guide+Environment.NewLine+ex.Message,ex);
+            }
             process.BeginErrorReadLine();
             StartRpc(process.StandardOutput.BaseStream,process.StandardInput.BaseStream);
         }
@@ -164,14 +179,21 @@ namespace Madobe {
             catch (InvalidOperationException) { Reject((int)msg[1]); }
             return waiter.Task;
         }
+        internal static void CheckVersion(Dictionary<string,object> version,bool embedded) {
+            if (Convert.ToInt32(version["major"]) != 0 || Convert.ToInt32(version["minor"]) >= 11) return;
+            string detected = String.Format(CultureInfo.InvariantCulture,"{0}.{1}.{2}",version["major"],version["minor"],version["patch"]);
+            string guide = embedded
+                ? "Neovim を更新し、MADOBE_NVIM または PATH が更新した nvim.exe を指すことを確認してください。"
+                : "接続先の Neovim を更新してサーバーを再起動し、もう一度接続してください。";
+            throw new IOException("検出した Neovim は "+detected+" です。Madobe には "+RequiredVersion+" が必要です。"+Environment.NewLine+guide);
+        }
         public async Task AttachUi(int columns,int rows) {
             bool embedded = process != null;
             var info = Call("nvim_get_api_info");
             if (!embedded) await WithTimeout(info,5000).ConfigureAwait(false);
             var api = (object[])await info.ConfigureAwait(false);
             var version = (Dictionary<string,object>)((Dictionary<string,object>)api[1])["version"];
-            if (Convert.ToInt32(version["major"]) == 0 && Convert.ToInt32(version["minor"]) < 11)
-                throw new IOException("Neovim 0.11 以降が必要です。");
+            CheckVersion(version,embedded);
             var empty = new Dictionary<string,object>();
             await Call("nvim_set_client_info","madobe",new Dictionary<string,object>{{"major",2}},"ui",empty,empty).ConfigureAwait(false);
 

@@ -122,6 +122,40 @@ namespace Madobe {
             while (batches.TryDequeue(out batch)) grid.Redraw(batch);
         }
 
+        static void WheelScrolling(Nvim n,EditorGrid grid,ConcurrentQueue<object[]> batches) {
+            Eval(n,@"vim.cmd('enew!')
+                local lines = vim.fn.range(1,300)
+                vim.api.nvim_buf_set_lines(0,0,-1,false,vim.tbl_map(tostring,lines))
+                vim.cmd('set mouse=a mousescroll=ver:2 scrolloff=0')
+                vim.cmd('normal! 100Gzt')
+                local start = vim.fn.line('w0')
+                vim.g.wheel_trace = ''
+                vim.keymap.set('n','<F12>',function()
+                    vim.g.wheel_trace = vim.g.wheel_trace..(vim.fn.line('w0')-start)..','
+                end,{buffer=true})");
+            ApplyRedraw(n,grid,batches);
+            Point screen = grid.PointToScreen(new Point(10,65));
+            var at = new IntPtr((screen.Y << 16) | (screen.X & 0xffff));
+            Action<int> wheel = delta => SendMessage(grid.Handle,0x20a,new IntPtr(delta << 16),at); // WM_MOUSEWHEEL
+            wheel(0); wheel(30); wheel(30); wheel(30); n.Input("<F12>");
+            wheel(30); n.Input("<F12>");
+            wheel(-240); n.Input("<F12>");
+            wheel(270); n.Input("<F12>"); // two notches, 30 left over
+            wheel(-60); n.Input("<F12>");
+            wheel(-90); n.Input("<F12>");
+            wheel(90);
+            grid.Redraw(new object[]{new object[]{"mouse_off",new object[0]}});
+            wheel(120);
+            grid.Redraw(new object[]{new object[]{"mouse_on",new object[0]}});
+            wheel(30); n.Input("<F12>");
+            string trace = "";
+            Until(() => {
+                trace = (string)Eval(n,"return vim.g.wheel_trace");
+                return trace.Split(',').Length == 8;
+            },"handle all wheel inputs and sample the viewport");
+            Check(trace == "0,-2,2,-2,-2,0,0,","scroll by signed wheel distance using Neovim's mousescroll: "+trace);
+        }
+
         static void SideButtonHistory(Nvim n,EditorGrid grid,ConcurrentQueue<object[]> batches) {
             Eval(n,@"vim.cmd('enew!')
                 vim.api.nvim_buf_set_lines(0, 0, -1, false, vim.fn.map(vim.fn.range(1, 9), 'string(v:val)'))
@@ -848,6 +882,7 @@ namespace Madobe {
                 PageKeys(n,grid);
                 SideButtonHistory(n,grid,batches);
                 MouseSideButtons(n,grid,batches);
+                WheelScrolling(n,grid,batches);
                 WindowWidth(n,grid,batches);
                 using (var exited = new ManualResetEventSlim()) {
                     n.Stopped += reason => exited.Set();
@@ -1160,6 +1195,47 @@ namespace Madobe {
                     PumpUntil(() => again.IsDisposed,"close the attached GUI when Neovim exits");
                 }
             }
+        }
+
+        static void StartupErrors(string dir) {
+            string originalExe = Environment.GetEnvironmentVariable("MADOBE_NVIM");
+            string originalPath = Environment.GetEnvironmentVariable("PATH");
+            string missing = Path.Combine(dir,"未インストール","nvim.exe");
+            string invalid = Path.Combine(dir,"invalid.exe");
+            File.WriteAllText(invalid,"not an executable");
+            try {
+                Environment.SetEnvironmentVariable("PATH",dir);
+                foreach (var configured in new[]{null,missing,invalid}) {
+                    Environment.SetEnvironmentVariable("MADOBE_NVIM",configured);
+                    using (var client = new Nvim()) {
+                        try {
+                            client.Start(dir);
+                            throw new Exception("Started a missing or invalid Neovim executable");
+                        } catch (IOException ex) {
+                            Check(ex.Message.Contains(configured ?? "where.exe nvim.exe") &&
+                                ex.Message.Contains(configured == null ? "PATH" : "MADOBE_NVIM") &&
+                                ex.Message.Contains(configured == invalid ? "起動できません" : "見つかりません") &&
+                                ex.InnerException != null && ex.Message.Contains(ex.InnerException.Message),
+                                "explain the Windows launch error for "+(configured ?? "an empty search path"));
+                        }
+                    }
+                }
+            } finally {
+                Environment.SetEnvironmentVariable("MADOBE_NVIM",originalExe);
+                Environment.SetEnvironmentVariable("PATH",originalPath);
+            }
+            var version = new Dictionary<string,object>{{"major",0},{"minor",10},{"patch",4}};
+            foreach (bool embedded in new[]{true,false}) {
+                try {
+                    Nvim.CheckVersion(version,embedded);
+                    throw new Exception("Accepted unsupported Neovim");
+                } catch (IOException ex) {
+                    Check(ex.Message.Contains("0.10.4") && ex.Message.Contains("0.11") &&
+                        ex.Message.Contains(embedded ? "MADOBE_NVIM" : "接続先"),"identify the detected version and which Neovim to update");
+                }
+            }
+            version["minor"] = 11;
+            Nvim.CheckVersion(version,true);
         }
 
         static void StartupArguments(string dir) {
@@ -1496,7 +1572,7 @@ namespace Madobe {
             using (var dispatch = new Control()) {
                 dispatch.CreateControl();
                 dispatch.BeginInvoke((Action)(() => {
-                    try { StartupPresentation(args[0]); CachedRowScrolling(); ProgrammingLigatures(args[0]); AttachToServer(args[0]); FontFamilyNames(); Candidates(); Editor(args[0]); NerdFont(args[0]); StartupArguments(args[0]); DropAndPlacement(args[0]); }
+                    try { StartupErrors(args[0]); StartupPresentation(args[0]); CachedRowScrolling(); ProgrammingLigatures(args[0]); AttachToServer(args[0]); FontFamilyNames(); Candidates(); Editor(args[0]); NerdFont(args[0]); StartupArguments(args[0]); DropAndPlacement(args[0]); }
                     catch (Exception ex) { Console.Error.WriteLine(ex); exitCode = 1; }
                     finally { Application.ExitThread(); }
                 }));

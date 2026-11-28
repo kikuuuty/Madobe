@@ -36,6 +36,8 @@ namespace Madobe {
         int lineThickness = 1, underlineY;
         int lineSpace;
         bool dirtyAll = true, nativeMouse, busy;
+        int wheelRemainder;
+        Keys wheelModifiers;
         bool mouseHide = true;
         bool ligatures = true;
         Point? hiddenPointerAt;
@@ -221,7 +223,7 @@ namespace Madobe {
                     SetEditorImeMode((string)p[0]);
                     ApplyCursorStyle(I(p[1])); break;
                 case "mouse_on": nativeMouse = true; break;
-                case "mouse_off": nativeMouse = false; break;
+                case "mouse_off": nativeMouse = false; wheelRemainder = 0; break;
                 case "busy_start": busy = true; RestartCursorBlink(); Mark(row); break;
                 case "busy_stop": busy = false; RestartCursorBlink(); Mark(row); break;
                 case "flush":
@@ -432,8 +434,23 @@ namespace Madobe {
         }
         void MouseInput(string button,string action,MouseEventArgs e) {
             if (button == null || Engine == null || !nativeMouse || ImeActive) return;
-            string mod = ((ModifierKeys & Keys.Control) != 0 ? "C-" : "") + ((ModifierKeys & Keys.Shift) != 0 ? "S-" : "") + ((ModifierKeys & Keys.Alt) != 0 ? "A-" : "");
-            Engine.Notify("nvim_input_mouse",button,action,mod,0,Math.Max(0,Math.Min(cells.GetLength(0)-1,e.Y/ch)),Math.Max(0,Math.Min(cells.GetLength(1)-1,e.X/cw)));
+            Keys modifiers = ModifierKeys;
+            int count = 1;
+            if (button == "wheel") {
+                if (modifiers != wheelModifiers) wheelRemainder = 0;
+                wheelModifiers = modifiers;
+                int unit = SystemInformation.MouseWheelScrollDelta;
+                int delta = wheelRemainder + e.Delta;
+                int steps = delta / unit;
+                wheelRemainder = delta % unit;
+                if (steps == 0) return;
+                action = steps > 0 ? "up" : "down";
+                count = Math.Abs(steps);
+            }
+            string mod = ((modifiers & Keys.Control) != 0 ? "C-" : "") + ((modifiers & Keys.Shift) != 0 ? "S-" : "") + ((modifiers & Keys.Alt) != 0 ? "A-" : "");
+            int r = Math.Max(0,Math.Min(cells.GetLength(0)-1,e.Y/ch));
+            int c = Math.Max(0,Math.Min(cells.GetLength(1)-1,e.X/cw));
+            for (int i=0; i<count; i++) Engine.Notify("nvim_input_mouse",button,action,mod,0,r,c);
         }
         static string ButtonName(MouseButtons button) {
             switch (button) {
@@ -470,7 +487,7 @@ namespace Madobe {
         protected override void OnMouseWheel(MouseEventArgs e) {
             ShowMousePointer();
             base.OnMouseWheel(e);
-            MouseInput("wheel",e.Delta>0 ? "up" : "down",e);
+            MouseInput("wheel",null,e);
         }
         protected override bool IsInputKey(Keys keyData) { return true; }
         protected override bool IsInputChar(char c) { return true; }
