@@ -1,4 +1,7 @@
-param([string]$OutputDirectory = (Join-Path $PSScriptRoot 'bin'))
+param(
+    [string]$OutputDirectory = (Join-Path $PSScriptRoot 'bin'),
+    [string]$ManifestPath = (Join-Path $PSScriptRoot 'app.manifest')
+)
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
@@ -9,7 +12,7 @@ $sources = (Get-ChildItem (Join-Path $root 'src') -Filter '*.cs').FullName
 $options = @('/nologo', '/target:winexe', '/platform:x64', '/optimize+', '/unsafe', '/utf8output',
     '/codepage:65001', '/reference:System.Windows.Forms.dll', '/reference:System.Drawing.dll',
     "/reference:$wpf\PresentationCore.dll", "/reference:$wpf\WindowsBase.dll",
-    "/win32manifest:$root\app.manifest", "/win32icon:$root\src\madobe.ico",
+    "/win32manifest:$ManifestPath", "/win32icon:$root\src\madobe.ico",
     "/out:$out\madobe.exe")
 & $compiler @options @sources
 if ($LASTEXITCODE -ne 0) { throw 'Compilation failed.' }

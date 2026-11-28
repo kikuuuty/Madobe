@@ -1,0 +1,56 @@
+name: Release Windows installer
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Version tag for a build-only check (e.g. v2.0.1)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  installer:
+    if: github.event_name == 'workflow_dispatch' || github.event.created
+    runs-on: windows-2025
+    env:
+      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Inno Setup 7.1.1
+        shell: pwsh
+        run: |
+          $setup = Join-Path $env:RUNNER_TEMP 'innosetup-7.1.1-x64.exe'
+          $dir = Join-Path $env:RUNNER_TEMP 'InnoSetup'
+          Invoke-WebRequest "https://github.com/jrsoftware/issrc/releases/download/is-7_1_1/innosetup-7.1.1-x64.exe" -OutFile $setup
+          if ((Get-FileHash $setup -Algorithm SHA256).Hash -ne '8a5a6711c3766a6e5fb74f280ba0e3551e719ce94538d901fdbd1f8f9920b3f0') {
+            throw 'Unexpected Inno Setup checksum.'
+          }
+          $process = Start-Process $setup -ArgumentList "/PORTABLE=1 /CURRENTUSER /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=`"$dir`"" -Wait -PassThru -WindowStyle Hidden
+          if ($process.ExitCode -ne 0) { throw "Inno Setup exited with $($process.ExitCode)." }
+
+      - name: Build and verify installer
+        shell: pwsh
+        run: |
+          if ($env:RELEASE_TAG -cnotmatch '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$') {
+            throw 'Expected a version tag such as v2.0.1.'
+          }
+          $version = $env:RELEASE_TAG.Substring(1)
+          .\build-installer.ps1 -Version $version -IsccPath "$env:RUNNER_TEMP\InnoSetup\ISCC.exe"
+          $file = Get-Item -LiteralPath "bin\Madobe-$version-Setup-x64.exe"
+          if ($file.Length -eq 0 -or $file.VersionInfo.ProductVersion.Trim() -ne $version) { throw 'Installer version mismatch.' }
+          "INSTALLER=$($file.FullName)" >> $env:GITHUB_ENV
+
+      - name: Publish installer to GitHub Releases
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$env:RELEASE_TAG" "$env:INSTALLER" --verify-tag --title "Madobe $($env:RELEASE_TAG.Substring(1))" --generate-notes

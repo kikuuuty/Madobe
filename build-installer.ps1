@@ -1,6 +1,7 @@
 param(
     [string]$IsccPath,
-    [string]$OutputDirectory = (Join-Path $PSScriptRoot 'bin')
+    [string]$OutputDirectory = (Join-Path $PSScriptRoot 'bin'),
+    [version]$Version
 )
 $ErrorActionPreference = 'Stop'
 
@@ -20,14 +21,25 @@ if (!$IsccPath) {
 }
 if (!$IsccPath) { throw 'Install Inno Setup 7 or specify -IsccPath.' }
 
-$version = [version]([xml](Get-Content -Raw -LiteralPath "$PSScriptRoot\app.manifest")).assembly.assemblyIdentity.version
-$appVersion = if ($version.Revision -gt 0) { $version.ToString() } else { $version.ToString(3) }
+$manifest = [xml](Get-Content -Raw -LiteralPath "$PSScriptRoot\app.manifest")
+if ($Version) {
+    if ($Version.Build -lt 0 -or $Version.Revision -ge 0 -or
+        $Version.Major -gt 65535 -or $Version.Minor -gt 65535 -or $Version.Build -gt 65535) {
+        throw 'Expected a three-part Windows version (0..65535 for each part).'
+    }
+    $manifest.assembly.assemblyIdentity.version = "$Version.0"
+} else {
+    $Version = [version]$manifest.assembly.assemblyIdentity.version
+}
+$appVersion = if ($Version.Revision -gt 0) { $Version.ToString() } else { $Version.ToString(3) }
 $out = [IO.Directory]::CreateDirectory([IO.Path]::GetFullPath($OutputDirectory)).FullName
 $tempRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')
 $stage = Join-Path $tempRoot ('madobe-setup-' + [Guid]::NewGuid().ToString('N'))
 [IO.Directory]::CreateDirectory($stage) | Out-Null
 try {
-    & "$PSScriptRoot\build.ps1" -OutputDirectory $stage | Out-Host
+    $manifestPath = Join-Path $stage 'app.manifest'
+    $manifest.Save($manifestPath)
+    & "$PSScriptRoot\build.ps1" -OutputDirectory $stage -ManifestPath $manifestPath | Out-Host
     & $IsccPath /Q "/DStageDir=$stage" "/DAppVersion=$appVersion" "/O$stage" "$PSScriptRoot\installer\Madobe.iss"
     if ($LASTEXITCODE -ne 0) { throw "Installer compilation failed (exit $LASTEXITCODE)." }
     $name = "Madobe-$appVersion-Setup-x64.exe"

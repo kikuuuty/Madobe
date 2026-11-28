@@ -143,10 +143,19 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\smoke.ps1
 
 ## インストーラーの配布
 
-セットアップのバージョンは `app.manifest` の `assemblyIdentity` で指定します。Inno Setup 7 をインストールして次を実行すると、`bin\Madobe-<バージョン>-Setup-x64.exe` が生成されます。コンパイラーを別の場所に置いた場合は `-IsccPath` で `ISCC.exe` を指定できます。
+公開したいコミットに `v<メジャー>.<マイナー>.<パッチ>` 形式のタグを付けて push します。たとえば 2.0.1 を公開する場合は、次を実行します。
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\build-installer.ps1
+git tag v2.0.1
+git push origin v2.0.1
 ```
 
-更新版を公開するときは、ビルドに使用したコミットに `v<バージョン>` のタグを付けて GitHub に push します。GitHub Releases でそのタグを選び、生成された EXE を添付して公開すると、上のダウンロードリンクから最新版を取得できます。
+GitHub Actions がタグの番号を使って Windows x64 インストーラーをビルドし、同じタグの GitHub Release に EXE を添付して公開します。公開前にビルドを確認するには、GitHub の「Actions」→「Release Windows installer」→「Run workflow」で、確認したいバージョンタグを入力します。
+
+ローカルで同じバージョンをビルドするには、Inno Setup 7 をインストールして次を実行します。
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\build-installer.ps1 -Version 2.0.1
+```
+
+出力先は `bin\Madobe-<バージョン>-Setup-x64.exe` です。`-Version` を省略した場合は `app.manifest` のバージョンを使います。コンパイラーを別の場所に置いた場合は `-IsccPath` で `ISCC.exe` を指定できます。
