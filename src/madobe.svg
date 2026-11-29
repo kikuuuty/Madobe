@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+     width="256" height="256" viewBox="0 0 602 734">
+  <title>Madobe</title>
+  <desc>An M folded from a ribbon, adapted from the Neovim logo by Jason Long (CC BY 3.0).</desc>
+  <defs>
+    <linearGradient id="blue" x2="0" y2="1">
+      <stop stop-color="#16b0ed" stop-opacity=".800235524"/>
+      <stop offset="1" stop-color="#0f59b2" stop-opacity=".83700023"/>
+    </linearGradient>
+    <linearGradient id="green" x2="0" y2="1">
+      <stop stop-color="#7db643"/>
+      <stop offset="1" stop-color="#367533"/>
+    </linearGradient>
+    <linearGradient id="front" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="728">
+      <stop stop-color="#88c649" stop-opacity=".80"/>
+      <stop offset="1" stop-color="#439240" stop-opacity=".84"/>
+    </linearGradient>
+    <linearGradient id="reverse" xlink:href="#front" y1="728" y2="0"/>
+    <!-- The original diagonal intersects the mark's midline (x=300) at these two heights. -->
+    <path id="half-ribbon" d="M154.986294 0 L300 221.359563 V506.924884 L42 114.172017 Z"/>
+    <path id="shadow" d="M155 283.83232 L154.786754 308 L31 124.710606 L42.4619486 113 Z"/>
+  </defs>
+  <g transform="translate(2 3)">
+    <path fill="url(#blue)" d="M0 155.5704 L155 -1 L154.999997 727 L0 572.237919 Z"/>
+    <path fill="url(#green)" d="M598.939597 156.982405 L442 -1 L445.181208 727 L600 572.219941 Z"/>
+    <use xlink:href="#half-ribbon" fill="url(#front)"/>
+    <use xlink:href="#shadow" opacity=".13"/>
+    <g transform="translate(600 0) scale(-1 1)">
+      <use xlink:href="#half-ribbon" fill="url(#reverse)"/>
+      <use xlink:href="#shadow" opacity=".13"/>
+    </g>
+  </g>
+</svg>

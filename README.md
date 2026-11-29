@@ -183,3 +183,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build-installer.ps1 -Versi
 ```
 
 出力先は `bin\Madobe-<バージョン>-Setup-x64.exe` です。`-Version` を省略した場合は `app.manifest` のバージョンを使います。コンパイラーを別の場所に置いた場合は `-IsccPath` で `ISCC.exe` を指定できます。
+
+## アイコン
+
+Madobe のアイコンは、Jason Long による [Neovim ロゴ](https://neovim.io/)（[CC BY 3.0](https://creativecommons.org/licenses/by/3.0/)）の「N」を「M」にアレンジしたものです。
