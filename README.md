@@ -86,8 +86,6 @@ IME が Windows の候補一覧を公開する場合は、Madobe が現在のペ
 
 ## 表示設定
 
-旧版の設定を使う場合は、`gnvim_config.lua` を `madobe_config.lua` に改名し、`init.lua` の `require` と `vim.g.gnvim` をそれぞれ `require("config.madobe_config")` と `vim.g.madobe` に更新してください。設定キーの接頭辞は `gnvim_` から `madobe_` に、環境変数 `GNVIM_NVIM` は `MADOBE_NVIM` に変わりました。
-
 `vim.g.madobe` は Madobe で起動したときに `init.lua` の先頭から `true` になります。Madobe 専用の設定は、次のように `init.lua` から読み込めます。
 
 ```lua
