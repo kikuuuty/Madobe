@@ -106,18 +106,6 @@ namespace Madobe {
             return false;
         }
 
-        // Only the last run's background can extend into an outer rail. Its ink still
-        // uses the original cell bounds, including the second cell of a wide glyph.
-        internal Rectangle OuterRail(int row,int columns) {
-            foreach (var bar in bars.Values) {
-                var track = bar.TrackCells;
-                if (bar.AtRightEdge && !bar.Bounds.IsEmpty && track.X == columns &&
-                    row >= track.Top && row < track.Bottom && !Covered(columns-1,row))
-                    return bar.Bounds;
-            }
-            return Rectangle.Empty;
-        }
-
         internal void Paint(Graphics g,Rectangle dirty) {
             Size cell = grid.CellSize;
             foreach (var bar in bars.Values) {
@@ -128,13 +116,6 @@ namespace Madobe {
                     g.IntersectClip(area);
                     foreach (var cover in covers)
                         g.ExcludeClip(new Rectangle(cover.X*cell.Width,cover.Y*cell.Height,cover.Width*cell.Width,cover.Height*cell.Height));
-                    int textRight = bar.TrackCells.X*cell.Width;
-                    if (bar.AtRightEdge && textRight > area.Left) {
-                        int end = Math.Min(area.Right,textRight);
-                        for (int r=area.Top/cell.Height; r<=(area.Bottom-1)/cell.Height; r++)
-                            if (grid.OccupiedEdgeCell(r,bar.TrackCells.X-1))
-                                g.ExcludeClip(new Rectangle(area.Left,r*cell.Height,end-area.Left,cell.Height));
-                    }
                     using (var brush = new SolidBrush(grid.BackColor)) g.FillRectangle(brush,area);
                     bar.DrawThumb(g);
                 } finally { g.Restore(state); }
@@ -145,9 +126,7 @@ namespace Madobe {
             Size cell = grid.CellSize;
             foreach (var bar in bars.Values) {
                 if (!bar.Bounds.Contains(point)) continue;
-                int col = point.X/cell.Width, row = point.Y/cell.Height;
-                if (Covered(col,row) || (bar.AtRightEdge && col < bar.TrackCells.X && grid.OccupiedEdgeCell(row,col)))
-                    return null;
+                if (Covered(point.X/cell.Width,point.Y/cell.Height)) return null;
                 return bar;
             }
             return null;

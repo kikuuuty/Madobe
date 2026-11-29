@@ -10,8 +10,6 @@ namespace Madobe {
             sealed class Slot {
                 public Cell[] Cells;
                 public int Hash;
-                public int RailLeft, RailWidth;
-                public bool OccupiedEdge;
                 public long Used;
             }
             BufferedGraphicsContext context;
@@ -70,15 +68,12 @@ namespace Madobe {
 
             int GetSlot(EditorGrid grid,int row) {
                 int width = grid.cells.GetLength(1);
-                var rail = grid.Scrollbars == null ? Rectangle.Empty : grid.Scrollbars.OuterRail(row,width);
-                bool occupied = !rail.IsEmpty && grid.OccupiedEdgeCell(row,width-1);
                 int hash = Hash(grid.cells,row);
                 int index = 0;
                 bool found = false;
                 for (int i=0; i<slots.Length; i++) {
                     var slot = slots[i];
-                    if (slot.Used != 0 && slot.Hash == hash && slot.RailLeft == rail.Left &&
-                        slot.RailWidth == rail.Width && slot.OccupiedEdge == occupied && Matches(slot.Cells,grid.cells,row)) {
+                    if (slot.Used != 0 && slot.Hash == hash && Matches(slot.Cells,grid.cells,row)) {
                         index = i;
                         found = true;
                         break;
@@ -91,13 +86,10 @@ namespace Madobe {
                     entry.Used = 0;
                     var canvas = surface.Graphics;
                     using (var brush = new SolidBrush(grid.back)) canvas.FillRectangle(brush,0,y,size.Width,rowHeight);
-                    grid.PaintRow(canvas,row,y,0,rail,false);
+                    grid.PaintRow(canvas,row,y,0,false);
                     if (entry.Cells == null || entry.Cells.Length != width) entry.Cells = new Cell[width];
                     for (int c=0; c<width; c++) entry.Cells[c] = grid.cells[row,c];
                     entry.Hash = hash;
-                    entry.RailLeft = rail.Left;
-                    entry.RailWidth = rail.Width;
-                    entry.OccupiedEdge = occupied;
                 }
                 entry.Used = ++clock;
                 return index;

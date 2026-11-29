@@ -392,7 +392,7 @@ namespace Madobe {
         }
         void PaintCursor(Graphics g,int clipLeft) {
             if (cursorShape == "block") {
-                PaintRow(g,row,row*ch,clipLeft,Rectangle.Empty,true);
+                PaintRow(g,row,row*ch,clipLeft,true);
                 return;
             }
             // Bar cursors only need the cell geometry, even inside a shaped ASCII run.
@@ -410,12 +410,6 @@ namespace Madobe {
         bool IsWideCell(int r,int c) {
             return c+1 < cells.GetLength(1) && cells[r,c+1].Text == "" && !String.IsNullOrEmpty(cells[r,c].Text);
         }
-        internal bool OccupiedEdgeCell(int r,int c) {
-            if (r < 0 || r >= cells.GetLength(0) || c < 0 || c >= cells.GetLength(1)) return false;
-            // A wide character owns its empty continuation cell as well.
-            if (c > 0 && cells[r,c].Text == "") c--;
-            return !String.IsNullOrWhiteSpace(cells[r,c].Text) || (r == row && c == col);
-        }
 
         protected override void OnPaint(PaintEventArgs e) {
             base.OnPaint(e);
@@ -426,17 +420,14 @@ namespace Madobe {
             int first = clip.Top/ch;
             int last = Math.Min(cells.GetLength(0),(clip.Bottom-1)/ch+1);
             if (last-first <= 1 || !paintedRows.Paint(this,g,clip,first,last)) {
-                for (int r=first; r<last; r++) {
-                    var rail = Scrollbars == null ? Rectangle.Empty : Scrollbars.OuterRail(r,cells.GetLength(1));
-                    PaintRow(g,r,r*ch,clip.Left,rail,false);
-                }
+                for (int r=first; r<last; r++) PaintRow(g,r,r*ch,clip.Left,false);
             }
             if (row >= first && row < last && !blinkHidden && Focused && !busy && !ImeActive)
                 PaintCursor(g,clip.Left);
             if (Scrollbars != null) Scrollbars.Paint(g,e.ClipRectangle);
             PaintIme(g);
         }
-        void PaintRow(Graphics g,int r,int top,int clipLeft,Rectangle rail,bool cursorOnly) {
+        void PaintRow(Graphics g,int r,int top,int clipLeft,bool cursorOnly) {
             int width = cells.GetLength(1);
             int asciiIndex = 0;
             for (int c=0; c<width;) {
@@ -468,15 +459,7 @@ namespace Madobe {
                 if (bg != back) {
                     // The last cell's background covers any remaining client pixels.
                     int right = c+span == width ? Math.Max(rect.Right,ClientSize.Width) : rect.Right;
-                    using (var b = new SolidBrush(bg)) {
-                        if (c+span == width && !rail.IsEmpty && rail.Left < right) {
-                            if (rail.Right < right) g.FillRectangle(b,rail.Right,rect.Top,right-rail.Right,ch);
-                            // Keep both colors of an occupied cell (for example reversed Visual text).
-                            // Its background ends at the cell boundary even when the client has spare pixels.
-                            right = OccupiedEdgeCell(r,width-1) ? Math.Max(rail.Left,Math.Min(rect.Right,rail.Right)) : rail.Left;
-                        }
-                        if (right > rect.Left) g.FillRectangle(b,rect.Left,rect.Top,right-rect.Left,ch);
-                    }
+                    using (var b = new SolidBrush(bg)) g.FillRectangle(b,rect.Left,rect.Top,right-rect.Left,ch);
                 }
                 if (!String.IsNullOrWhiteSpace(displayed)) {
                     if (shaped != null && !shaped.Draw(g,rect,rect,fg)) shaped = null;

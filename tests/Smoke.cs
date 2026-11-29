@@ -1053,6 +1053,17 @@ namespace Madobe {
             Eval(n,"vim.cmd.enew()");
         }
 
+        static bool ContinuousThumb(Bitmap image,EditorScrollBar bar) {
+            var thumb = bar.ThumbBounds;
+            thumb.Offset(bar.Bounds.Location);
+            int x = thumb.Left+thumb.Width/2;
+            var ink = image.GetPixel(x,thumb.Top+thumb.Height/2);
+            if (ink.ToArgb() == bar.Grid.BackColor.ToArgb()) return false;
+            for (int y=thumb.Top+thumb.Width; y<thumb.Bottom-thumb.Width; y++)
+                if (image.GetPixel(x,y) != ink) return false;
+            return true;
+        }
+
         static void CheckScrollbarRows(EditorGrid grid,EditorScrollBar bar,int columns) {
             var n = grid.Engine;
             Eval(n,@"vim.cmd('set laststatus=3 cmdheight=2 mouse=a')
@@ -1081,24 +1092,23 @@ namespace Madobe {
                 grid.GetChildAtPoint(new Point(lastPixel,statusY+2*ch)) == null,
                 "leave the final text cell selectable and both bottom rows outside the scrollbar hit area");
             var bars = grid.Scrollbars;
-            int overlap = columns*grid.CellSize.Width-bar.Bounds.Left;
-            Check(overlap > 0 && bar.ThumbBounds.Top < ch && bar.ThumbBounds.Bottom > ch,
+            var thumb = bar.ThumbBounds;
+            int thumbX = bar.Bounds.Left+thumb.Left+thumb.Width/2;
+            Check(thumbX < columns*grid.CellSize.Width && thumb.Top < ch && thumb.Bottom > ch,
                 "exercise the thumb over the last ASCII and wide glyphs");
             using (var image = Snapshot(grid)) {
                 Check((image.GetPixel(bar.Bounds.Left-1,5*ch-1).ToArgb() & 0xffffff) == 0x3969ab &&
                     image.GetPixel(bar.Bounds.Left,5*ch-1).ToArgb() == grid.BackColor.ToArgb(),
                     "stop the current-line highlight at the scrollbar");
-                grid.Scrollbars = null;
-                try {
-                    using (var reference = Snapshot(grid))
-                        Check(SamePixels(reference,image,new Rectangle(bar.Bounds.Left,0,overlap,2*ch)),
-                            "draw the rightmost ASCII glyph and wide continuation exactly as without a thumb");
-                } finally { grid.Scrollbars = bars; }
+                Check(ContinuousThumb(image,bar),"draw a continuous thumb over the rightmost ASCII and wide glyphs");
             }
-            Check(bars.HitTest(new Point(bar.Bounds.Left,ch/2)) == null &&
-                bars.HitTest(new Point(bar.Bounds.Left,ch+ch/2)) == null &&
+            Check(bars.HitTest(new Point(thumbX,ch/2)) == bar &&
+                bars.HitTest(new Point(thumbX,ch+ch/2)) == bar &&
                 bars.HitTest(new Point(bar.Bounds.Left,2*ch+ch/2)) == bar,
-                "give the text cells mouse priority while keeping the blank track draggable");
+                "reach the same scrollbar over text and blank rows");
+            ScrollMouse(bar,0x201,thumbX-bar.Bounds.Left,ch/2);
+            Check(grid.Capture && bar.Dragging,"grab the visible thumb over the last glyph");
+            ScrollMouse(bar,0x202,thumbX-bar.Bounds.Left,ch/2);
             var accessible = grid.AccessibilityObject.GetChild(0);
             Check(accessible.Role == AccessibleRole.ScrollBar && accessible.Bounds == grid.RectangleToScreen(bar.Bounds),
                 "expose the painted scrollbar with its current screen bounds");
@@ -1111,30 +1121,20 @@ namespace Madobe {
                     return (image.GetPixel(bar.Bounds.Left-1,5*ch-1).ToArgb() & 0xffffff) == 0x594079 &&
                         image.GetPixel(bar.Bounds.Left,5*ch-1).ToArgb() == grid.BackColor.ToArgb();
             },"stop the full-line Visual selection before the scrollbar");
-            using (var image = Snapshot(grid)) {
-                grid.Scrollbars = null;
-                try {
-                    using (var reference = Snapshot(grid)) {
-                        Check(SamePixels(reference,image,new Rectangle(bar.Bounds.Left,0,overlap,2*ch)),
-                            "preserve selected edge glyphs even when their ink matches the track");
-                        Check(image.GetPixel(lastPixel,0).ToArgb() == grid.BackColor.ToArgb(),
-                            "stop the selected glyph background at its cell boundary");
-                    }
-                } finally { grid.Scrollbars = bars; }
-            }
+            using (var image = Snapshot(grid))
+                Check(ContinuousThumb(image,bar),"keep the thumb continuous over selected edge glyphs");
             n.Input("<Esc>");
-            var textPoint = new IntPtr(((ch/2)<<16)|bar.Bounds.Left);
+            var textPoint = new IntPtr(((ch/2)<<16)|center);
             SendMessage(grid.Handle,0x201,new IntPtr(1),textPoint);
             SendMessage(grid.Handle,0x202,IntPtr.Zero,textPoint);
             PumpUntil(() => (bool)Eval(n,"return vim.fn.line('.')==1 and vim.fn.virtcol('.')==vim.o.columns"),
-                "click the part of the last glyph that overlaps the scrollbar");
+                "click the visible part of the last glyph beside the scrollbar");
             grid.SetCursorColors("#ee5588","#ee5588");
             Eval(n,"vim.fn.setline(1,string.rep(' ',vim.o.columns)); vim.api.nvim_win_set_cursor(0,{1,vim.o.columns-1}); vim.cmd('redraw!')");
             PumpUntil(() => {
                 using (var image = Snapshot(grid))
-                    return (image.GetPixel(bar.Bounds.Left,ch/2).ToArgb() & 0xffffff) == 0xee5588;
-            },"keep the block cursor on a final space in front of the thumb");
-            Check(bars.HitTest(new Point(bar.Bounds.Left,ch/2)) == null,"give the final cursor cell mouse priority");
+                    return (image.GetPixel(center,ch/2).ToArgb() & 0xffffff) == 0xee5588 && ContinuousThumb(image,bar);
+            },"draw the thumb over the block cursor while keeping the rest of the cursor visible");
             var point = new IntPtr(((statusY+ch/2)<<16)|lastPixel);
             SendMessage(grid.Handle,0x201,new IntPtr(1),point);
             SendMessage(grid.Handle,0x202,IntPtr.Zero,point);
