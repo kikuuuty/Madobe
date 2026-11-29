@@ -7,7 +7,7 @@ $wpf = Join-Path (Split-Path -Parent $csc) 'WPF'
 $exe = Join-Path $temp 'smoke.exe'
 $sources = (Get-ChildItem (Join-Path $root 'src') -Filter '*.cs').FullName
 try {
-    & $csc /nologo /target:exe /main:Madobe.Smoke /unsafe /utf8output /codepage:65001 /r:System.Windows.Forms.dll /r:System.Drawing.dll `
+    & $csc /nologo /target:exe /main:Madobe.Smoke /unsafe /utf8output /codepage:65001 "/win32manifest:$root\app.manifest" /r:System.Windows.Forms.dll /r:System.Drawing.dll `
         "/r:$wpf\PresentationCore.dll" "/r:$wpf\WindowsBase.dll" "/resource:$root\src\vertical_scrollbar.lua,Madobe.vertical_scrollbar.lua" "/out:$exe" @sources "$PSScriptRoot\Smoke.cs"
     if ($LASTEXITCODE -ne 0) { throw 'Test compilation failed.' }
     & $exe $temp

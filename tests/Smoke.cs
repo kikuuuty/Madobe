@@ -239,11 +239,12 @@ namespace Madobe {
                 local mixed = ' ab日本xyz  '
                 local width = vim.fn.strdisplaywidth(mixed)
                 local blank = string.rep(' ', width)
-                local lines = {mixed, blank, blank, blank, blank, mixed, blank, 'xx'}
+                local lines = {mixed, blank, blank, blank, blank, mixed, blank, mixed, blank, 'xx'}
                 vim.api.nvim_buf_set_lines(0, 0, -1, false, lines)
                 local ns = vim.api.nvim_create_namespace('decorations')
                 local styles = {{undercurl=true}, {undercurl=true}, {underline=true}, {underdouble=true},
-                    {strikethrough=true}, {undercurl=true,strikethrough=true}, {strikethrough=true,reverse=true}}
+                    {strikethrough=true}, {undercurl=true,strikethrough=true}, {strikethrough=true,reverse=true},
+                    {underdotted=true}, {underdashed=true,reverse=true}}
                 for i, style in ipairs(styles) do
                     style.fg, style.bg = bg, bg
                     if style.reverse then style.bg = ink else style.sp = ink end
@@ -251,16 +252,18 @@ namespace Madobe {
                     vim.api.nvim_set_hl(0, name, style)
                     vim.api.nvim_buf_set_extmark(0, ns, i-1, 1, {end_col=#lines[i]-1, hl_group=name})
                 end
-                vim.api.nvim_win_set_cursor(0, {8, 1})
+                vim.api.nvim_win_set_cursor(0, {#lines, 1})
                 return width"));
             int bg = Color.Black.ToArgb(), ink = Color.FromArgb(0xff,0x40,0xbc).ToArgb();
             foreach (string options in new[]{"guifont=Consolas:h12 linespace=0","guifont=Consolas:h26 linespace=8"}) {
                 Rpc(n,"nvim_command","set "+options);
                 ApplyRedraw(n,grid,batches);
-                int ch;
-                int cw = ImePoint(grid,0,out ch).X;
+                int cw = grid.CellSize.Width, ch = grid.CellSize.Height;
+                grid.Height = Math.Max(grid.Height,9*ch);
                 using (var image = Snapshot(grid)) {
                     var wavePeaks = new HashSet<int>();
+                    int thickness = Enumerable.Range(0,ch).Count(y => image.GetPixel(cw,y+2*ch).ToArgb() == ink);
+                    Check(thickness > 0,"measure the underline in the rendered grid: "+options);
                     for (int x=cw; x<(width-1)*cw; x++) {
                         int peak = -1, strength = 0, doubles = 0, singles = 0, strikes = 0;
                         bool prevDouble = false;
@@ -273,6 +276,11 @@ namespace Madobe {
                             bool single = image.GetPixel(x,y+2*ch).ToArgb() == ink;
                             bool dbl = image.GetPixel(x,y+3*ch).ToArgb() == ink;
                             bool strike = image.GetPixel(x,y+4*ch).ToArgb() == ink;
+                            bool dot = single && x % (2*thickness) < thickness;
+                            bool dash = single && x % (4*thickness) < 3*thickness;
+                            if (image.GetPixel(x,y+7*ch).ToArgb() != (dot ? ink : bg) ||
+                                image.GetPixel(x,y+8*ch).ToArgb() != (dash ? ink : bg))
+                                throw new Exception("Incorrect dotted or dashed underline at "+x+","+y+" for "+options);
                             if (single) {
                                 singles++;
                                 if (!dbl || y < ch/2) throw new Exception("Single and double underline baselines differ");
@@ -291,10 +299,10 @@ namespace Madobe {
                             throw new Exception("Missing decoration at column "+x+" for "+options);
                         wavePeaks.Add(peak);
                     }
-                    for (int y=0; y<7*ch; y++)
+                    for (int y=0; y<9*ch; y++)
                         if (image.GetPixel(cw-1,y).ToArgb() != bg || image.GetPixel((width-1)*cw,y).ToArgb() != bg)
                             throw new Exception("Decoration extends beyond its highlight");
-                    Check(wavePeaks.Count >= 3,"render a continuous wave, two underlines and a centered strike: "+options);
+                    Check(wavePeaks.Count >= 3,"render continuous wavy, single, double, dotted and dashed underlines and a centered strike: "+options);
                 }
             }
         }
@@ -607,6 +615,23 @@ namespace Madobe {
                     Check(width > 0,"follow live guicursor="+shape+percent+" in the current mode");
                 }
             CursorBlink(n,grid,batches);
+            Eval(n,@"vim.o.guicursor='a:hor20-blinkon0'
+                vim.o.backspace='indent,eol,start'
+                vim.api.nvim_set_current_line('x漢後')
+                vim.api.nvim_win_set_cursor(0,{1,1})");
+            n.Input("i<BS>");
+            Until(() => (string)Rpc(n,"nvim_get_current_line") == "漢後","remove one character before a wide glyph");
+            ApplyRedraw(n,grid,batches);
+            int cellHeight;
+            Point wide = ImePoint(grid,0,out cellHeight);
+            int right = wide.X+2*grid.CellSize.Width;
+            using (var image = Snapshot(grid)) {
+                int y = wide.Y+cellHeight-1;
+                Check((image.GetPixel(right-1,y).ToArgb() & 0xffffff) == 0x347bca &&
+                    (image.GetPixel(right,y).ToArgb() & 0xffffff) != 0x347bca,
+                    "span both cells of the Japanese character under the horizontal cursor after Backspace");
+            }
+            n.Input("<Esc>");
             Rpc(n,"nvim_command","set guicursor&");
             grid.SetCursorColors(null,null);
         }
@@ -1303,6 +1328,89 @@ namespace Madobe {
             }
         }
 
+        static void GridEvent(EditorGrid grid,string name,params object[] args) {
+            grid.Redraw(new object[]{new object[]{name,args}});
+        }
+        static void JapaneseRowPixels() {
+            using (var grid = new EditorGrid())
+            using (var reference = new EditorGrid()) {
+                var style = new Dictionary<string,object>{{"foreground",0xffeedd},{"background",0x284169},
+                    {"special",0xff9900},{"undercurl",true}};
+                foreach (var view in new[]{grid,reference}) {
+                    view.CreateControl();
+                    GridEvent(view,"option_set","guifont","Consolas:h12");
+                    GridEvent(view,"option_set","guifontwide","Yu Gothic:h12");
+                    GridEvent(view,"hl_attr_define",1,style);
+                    GridEvent(view,"grid_resize",1,8,view == grid ? 4 : 1);
+                    view.Size = new Size(8*view.CellSize.Width+3,(view == grid ? 4 : 1)*view.CellSize.Height);
+                }
+                Func<int,string[],object[][]> cells = (hl,text) => Array.ConvertAll(text,t => new object[]{t,hl});
+                var a = cells(1,new[]{"日","","か\u3099","","ｶ","A","本",""});
+                var b = cells(0,new[]{"仮","","名","","=",">","𠮷",""});
+                var c = cells(1,new[]{"漢","","字","","、","","。",""});
+                var d = cells(0,new[]{"日","","か\u3099","","ｶ","A","本",""});
+                Action<object[][][],string> expect = (rows,message) => {
+                    using (var actual = Snapshot(grid)) {
+                        for (int r=0; r<rows.Length; r++) {
+                            // A one-row viewport always uses the direct text painter.
+                            GridEvent(reference,"grid_line",1,0,0,rows[r]);
+                            using (var expected = Snapshot(reference))
+                            using (var band = actual.Clone(new Rectangle(0,r*expected.Height,expected.Width,expected.Height),actual.PixelFormat))
+                                if (!SamePixels(expected,band,reference.ClientRectangle)) throw new Exception(message+" at row "+r);
+                        }
+                    }
+                    Check(true,message);
+                };
+                var initial = new[]{a,b,c,d};
+                for (int r=0; r<initial.Length; r++) GridEvent(grid,"grid_line",1,r,0,initial[r]);
+                expect(initial,"match direct Japanese glyphs, combining marks, full-width punctuation and decorations");
+                GridEvent(grid,"grid_scroll",1,0,4,0,8,1,0);
+                GridEvent(grid,"grid_line",1,3,0,a);
+                expect(new[]{b,c,d,a},"move Japanese pixels up without carrying the previous row's style");
+                for (int r=0; r<initial.Length; r++) GridEvent(grid,"grid_line",1,r,0,initial[r]);
+                expect(initial,"restore Japanese rows sent as grid_line updates without a scroll event");
+                GridEvent(grid,"grid_scroll",1,0,4,0,8,-1,0);
+                GridEvent(grid,"grid_line",1,0,0,d);
+                expect(new[]{d,a,b,c},"move Japanese pixels down with a highlighted wide cell at the right edge");
+                style["background"] = 0x386547;
+                foreach (var view in new[]{grid,reference}) GridEvent(view,"hl_attr_define",1,style);
+                expect(new[]{d,a,b,c},"refresh cached Japanese rows when a highlight ID is redefined");
+            }
+        }
+
+        [DllImport("gdi32")] static extern uint GetPixel(IntPtr dc,int x,int y);
+        static void PresentationDamage() {
+            using (var frame = new Form { ShowInTaskbar=false, Opacity=0 })
+            using (var panel = new Panel { Size=new Size(96,70) })
+            using (var presenter = new WindowPresenter()) {
+                frame.Controls.Add(panel);
+                frame.Show();
+                panel.Invalidate();
+                if (!presenter.PaintWindow(panel,e => {
+                    Check(e.ClipRectangle == panel.ClientRectangle,"initialize the entire presentation bitmap");
+                    e.Graphics.Clear(Color.SteelBlue);
+                })) {
+                    Console.WriteLine("SKIP retained presentation bitmap (window presentation unavailable)");
+                    return;
+                }
+                var damage = new Rectangle(16,12,20,18);
+                panel.Invalidate(damage);
+                Check(presenter.PaintWindow(panel,e => {
+                    Check(e.ClipRectangle == damage,"submit only the damaged rectangle for a small edit");
+                    IntPtr dc = e.Graphics.GetHdc();
+                    try { Check(GetPixel(dc,2,2) == ColorTranslator.ToWin32(Color.SteelBlue),"retain pixels outside a partial update"); }
+                    finally { e.Graphics.ReleaseHdc(dc); }
+                    e.Graphics.FillRectangle(Brushes.Tomato,damage);
+                }),"present a partial frame");
+                panel.Width += 10;
+                panel.Invalidate(damage);
+                Check(presenter.PaintWindow(panel,e => {
+                    Check(e.ClipRectangle == panel.ClientRectangle,"initialize all pixels again after resizing the target");
+                    e.Graphics.Clear(Color.DarkGreen);
+                }),"present the resized frame");
+            }
+        }
+
         static void ProgrammingLigatures(string dir) {
             string config = Path.Combine(dir,"ligatures.lua");
             File.WriteAllText(config,"vim.g.madobe_ligatures=false\nvim.o.guifont='Cascadia Code:h16'\n");
@@ -1895,7 +2003,7 @@ namespace Madobe {
             using (var dispatch = new Control()) {
                 dispatch.CreateControl();
                 dispatch.BeginInvoke((Action)(() => {
-                    try { StartupErrors(args[0]); StartupPresentation(args[0]); Scrollbars(args[0]); CachedRowScrolling(); ProgrammingLigatures(args[0]); AttachToServer(args[0]); FontFamilyNames(); Candidates(); Editor(args[0]); NerdFont(args[0]); StartupArguments(args[0]); DropAndPlacement(args[0]); }
+                    try { StartupErrors(args[0]); StartupPresentation(args[0]); Scrollbars(args[0]); CachedRowScrolling(); JapaneseRowPixels(); PresentationDamage(); ProgrammingLigatures(args[0]); AttachToServer(args[0]); FontFamilyNames(); Candidates(); Editor(args[0]); NerdFont(args[0]); StartupArguments(args[0]); DropAndPlacement(args[0]); }
                     catch (Exception ex) { Console.Error.WriteLine(ex); exitCode = 1; }
                     finally { Application.ExitThread(); }
                 }));

@@ -121,7 +121,7 @@ Fira Code や Cascadia Code などの合字対応フォントがインストー�
 
 `:h13` のようにサイズを指定でき、省略すると `guifont` のサイズに追従します。複数候補は `"Symbols Nerd Font Mono,FiraMono Nerd Font Mono"` のように指定できます。起動中の変更も即時に反映され、`nil`、空文字列、または候補がすべて未インストールの場合はセル幅に応じて `guifont`・`guifontwide` に戻ります。
 
-配色やプラグインが指定した波線（`undercurl`）、二重下線（`underdouble`）、取り消し線（`strikethrough`）を表示します。線の色はハイライトの `sp`（`:highlight` では `guisp`）で指定でき、省略すると文字色を使います。
+配色やプラグインが指定した波線（`undercurl`）、二重下線（`underdouble`）、点線の下線（`underdotted`）、破線の下線（`underdashed`）、取り消し線（`strikethrough`）を表示します。線の色はハイライトの `sp`（`:highlight` では `guisp`）で指定でき、省略すると文字色を使います。
 
 カーソルの点滅は Neovim の `guicursor` でモード別に設定できます。例えば、次の行を `init.lua` に加えると、挿入モードでは入力が止まってから 700 ミリ秒後に点滅が始まり、400 ミリ秒の消灯と 250 ミリ秒の点灯を繰り返します。3 つの時間のどれかを 0 にすると、そのモードでは常時点灯します。IME 変換中も同じ設定で入力位置が点滅します。
 

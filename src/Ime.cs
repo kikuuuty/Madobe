@@ -389,6 +389,9 @@ namespace Madobe {
 
         protected override void WndProc(ref Message m) {
             switch (m.Msg) {
+                case 0x0f: // WM_PAINT; printing uses the caller's DC through WinForms.
+                    if (m.WParam == IntPtr.Zero && presenter.PaintWindow(this,PaintWindowFrame)) return;
+                    break;
                 case 0x20: // WM_SETCURSOR for the editor's client area (HTCLIENT)
                     if (hiddenPointerAt.HasValue && m.WParam == Handle && (m.LParam.ToInt64() & 0xffff) == 1) {
                         Cursor.Current = null;

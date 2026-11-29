@@ -11,13 +11,15 @@ using System.Threading.Tasks;
 namespace Madobe {
     internal sealed partial class EditorGrid : Control {
         struct Cell { public string Text; public int Style; }
-        enum UnderlineStyle { None, Single, Curl, Double }
+        enum UnderlineStyle { None, Single, Curl, Double, Dotted, Dashed }
         sealed class Style {
             public Color Fore, Back, Special;
             public bool Reverse, Strikethrough;
             public UnderlineStyle Underline;
             public FontStyle FontStyle;
         }
+        readonly RowCache paintedRows = new RowCache();
+        readonly WindowPresenter presenter = new WindowPresenter();
         Cell[,] cells = new Cell[1,1];
         // Only cell text, highlight IDs and grid width determine the ASCII spans.
         List<string>[] asciiRuns = new List<string>[1];
@@ -25,7 +27,8 @@ namespace Madobe {
         readonly Dictionary<int,Style> styles = new Dictionary<int,Style>();
         readonly GridFont regularFont = new GridFont(), wideFont = new GridFont(), nerdFont = new GridFont();
         readonly HashSet<FontStyle> fixedPitchStyles = new HashSet<FontStyle>();
-        readonly Dictionary<Color,TextureBrush> curls = new Dictionary<Color,TextureBrush>();
+        readonly Dictionary<KeyValuePair<UnderlineStyle,Color>,TextureBrush> underlineBrushes =
+            new Dictionary<KeyValuePair<UnderlineStyle,Color>,TextureBrush>();
         readonly HashSet<int> dirtyRows = new HashSet<int>();
         Color fore = Color.FromArgb(219,227,237), back = Color.FromArgb(20,22,26);
         static readonly Color DefaultFullWidthCursor = Color.FromArgb(255,180,84);
@@ -68,6 +71,11 @@ namespace Madobe {
             };
         }
         protected override void OnHandleCreated(EventArgs e) { base.OnHandleCreated(e); MeasureGrid(); }
+        protected override void OnHandleDestroyed(EventArgs e) {
+            presenter.Dispose();
+            base.OnHandleDestroyed(e);
+        }
+        void PaintWindowFrame(PaintEventArgs e) { OnPaintBackground(e); OnPaint(e); }
         public void MeasureGrid() {
             if (!IsHandleCreated) return;
             using (var g = CreateGraphics()) {
@@ -82,11 +90,12 @@ namespace Madobe {
                 lineThickness = Math.Max(1,Math.Min(ch/4,(int)Math.Round(normal.Size / 16f)));
                 // TextRenderer centers the font vertically within the row, including extra linespace.
                 underlineY = Math.Max(0,Math.Min(ch-lineThickness,(ch+size.Height)/2-2*lineThickness));
-                ClearCurls();
+                ClearUnderlineBrushes();
                 fixedPitchStyles.Clear();
                 foreach (var pair in regularFont.Faces)
                     if (FitsAsciiCells(g,pair.Value)) fixedPitchStyles.Add(pair.Key);
             }
+            paintedRows.Clear();
             pageRows = 0;
             Invalidate(); PositionIme();
             if (GeometryChanged != null) GeometryChanged();
@@ -106,6 +115,8 @@ namespace Madobe {
         static UnderlineStyle ReadUnderline(Dictionary<string,object> map) {
             if (Flag(map,"undercurl")) return UnderlineStyle.Curl;
             if (Flag(map,"underdouble")) return UnderlineStyle.Double;
+            if (Flag(map,"underdotted")) return UnderlineStyle.Dotted;
+            if (Flag(map,"underdashed")) return UnderlineStyle.Dashed;
             return Flag(map,"underline") ? UnderlineStyle.Single : UnderlineStyle.None;
         }
         void SetCell(int r,int c,Cell value) {
@@ -210,8 +221,10 @@ namespace Madobe {
                     var fg = Rgb(p[0]); var bg = Rgb(p[1]);
                     if (!fg.IsEmpty) fore = fg;
                     if (!bg.IsEmpty) back = BackColor = bg;
+                    paintedRows.Clear();
                     dirtyAll = true; break;
                 case "hl_attr_define":
+                    if (styles.ContainsKey(I(p[0]))) { paintedRows.Clear(); dirtyAll = true; }
                     var map = (Dictionary<string,object>)p[1];
                     styles[I(p[0])] = new Style { Fore = Attr(map,"foreground"), Back = Attr(map,"background"),
                         Special = Attr(map,"special"), Reverse = Flag(map,"reverse") || Flag(map,"standout"),
@@ -230,8 +243,14 @@ namespace Madobe {
                 case "busy_stop": busy = false; RestartCursorBlink(); Mark(row); break;
                 case "flush":
                     if (dirtyAll || ImeActive) Invalidate();
-                    else foreach (int r in dirtyRows) Invalidate(new Rectangle(0,r*ch,Width,ch));
-                    dirtyAll = false; dirtyRows.Clear(); PositionIme();
+                    else foreach (int r in dirtyRows) {
+                        if (dirtyRows.Contains(r-1)) continue;
+                        int end = r+1;
+                        while (dirtyRows.Contains(end)) end++;
+                        Invalidate(new Rectangle(0,r*ch,Width,(end-r)*ch));
+                    }
+                    dirtyAll = false; dirtyRows.Clear();
+                    PositionIme();
                     // A bootstrap flush may only set options and allocate an empty grid.
                     if (receivedGridLine && !FirstFrame.IsCompleted) firstFrame.SetResult(true);
                     break;
@@ -267,11 +286,13 @@ namespace Madobe {
         public void SetLigatures(bool enabled) {
             if (ligatures == enabled) return;
             ligatures = enabled;
+            paintedRows.Clear();
             Invalidate();
         }
         public void SetNerdFont(string value) {
             if (!nerdFont.Configure(value) || !IsHandleCreated) return;
             using (var g = CreateGraphics()) nerdFont.Rebuild(g.DpiY,regularFont.Points ?? 12);
+            paintedRows.Clear();
             Invalidate();
         }
         Font CellFont(FontStyle style,bool wide,string glyph = null) {
@@ -306,36 +327,41 @@ namespace Madobe {
             runs.Add(text);
             return text;
         }
-        void ClearCurls() {
-            foreach (var brush in curls.Values) brush.Dispose();
-            curls.Clear();
+        void ClearUnderlineBrushes() {
+            foreach (var brush in underlineBrushes.Values) brush.Dispose();
+            underlineBrushes.Clear();
         }
-        TextureBrush CurlBrush(Color color) {
+        TextureBrush UnderlineBrush(UnderlineStyle style,Color color) {
+            var key = new KeyValuePair<UnderlineStyle,Color>(style,color);
             TextureBrush brush;
-            if (curls.TryGetValue(color,out brush)) return brush;
-            if (curls.Count >= 32) ClearCurls();
-            // A tile is one row tall and anchored at the grid origin. Cell boundaries,
-            // cursor positions and repaint clips never restart the wave.
-            int halfWave = 4*lineThickness;
-            float low = underlineY+(lineThickness-1)/2f, high = Math.Max(0,low-2*lineThickness);
-            using (var tile = new Bitmap(2*halfWave,ch)) {
-                using (var canvas = Graphics.FromImage(tile))
-                using (var pen = new Pen(color,lineThickness)) {
-                    canvas.SmoothingMode = SmoothingMode.AntiAlias;
-                    canvas.DrawCurve(pen,new[]{new PointF(-halfWave,low),new PointF(0,high),new PointF(halfWave,low),
-                        new PointF(2*halfWave,high),new PointF(3*halfWave,low)});
+            if (underlineBrushes.TryGetValue(key,out brush)) return brush;
+            if (underlineBrushes.Count >= 32) ClearUnderlineBrushes();
+            // Anchor each repeating pattern at the grid origin across glyph runs and cursor redraws.
+            int markWidth = style == UnderlineStyle.Dotted ? lineThickness : 3*lineThickness;
+            int period = style == UnderlineStyle.Curl ? 8*lineThickness : markWidth+lineThickness;
+            using (var tile = new Bitmap(period,ch)) {
+                using (var canvas = Graphics.FromImage(tile)) {
+                    if (style == UnderlineStyle.Curl) {
+                        int halfWave = period/2;
+                        float low = underlineY+(lineThickness-1)/2f, high = Math.Max(0,low-2*lineThickness);
+                        canvas.SmoothingMode = SmoothingMode.AntiAlias;
+                        using (var pen = new Pen(color,lineThickness))
+                            canvas.DrawCurve(pen,new[]{new PointF(-halfWave,low),new PointF(0,high),new PointF(halfWave,low),
+                                new PointF(2*halfWave,high),new PointF(3*halfWave,low)});
+                    } else using (var ink = new SolidBrush(color))
+                        canvas.FillRectangle(ink,0,underlineY,markWidth,lineThickness);
                 }
                 brush = new TextureBrush(tile,WrapMode.Tile);
             }
-            curls.Add(color,brush);
+            underlineBrushes.Add(key,brush);
             return brush;
         }
         void DrawDecorations(Graphics g,Rectangle rect,Style style,Color foreground) {
             Color ink = style.Special.IsEmpty ? foreground : style.Special;
-            if (style.Underline == UnderlineStyle.Curl) {
+            if (style.Underline == UnderlineStyle.Curl || style.Underline == UnderlineStyle.Dotted || style.Underline == UnderlineStyle.Dashed) {
                 int top = Math.Max(0,underlineY-2*lineThickness-1);
                 int bottom = Math.Min(ch,underlineY+lineThickness+1);
-                g.FillRectangle(CurlBrush(ink),rect.Left,rect.Top+top,rect.Width,bottom-top);
+                g.FillRectangle(UnderlineBrush(style.Underline,ink),rect.Left,rect.Top+top,rect.Width,bottom-top);
                 if (!style.Strikethrough) return;
             }
             using (var brush = new SolidBrush(ink)) {
@@ -351,25 +377,38 @@ namespace Madobe {
             if (!String.IsNullOrWhiteSpace(text))
                 TextRenderer.DrawText(g,text,CellFont(style,wide,text),rect,ink,TextFlags);
         }
-        void DrawCursor(Graphics g,Rectangle runRect,LigatureFont.Run shaped,bool wide,Style style,Color fg,Color bg) {
+        void DrawBlockCursor(Graphics g,Rectangle runRect,LigatureFont.Run shaped,bool wide,Style style,Color fg,Color bg) {
             var caret = new Rectangle(col*cw,runRect.Top,wide ? 2*cw : cw,ch);
             Color cursorColor = ImeCursorColor;
+            Color fill = cursorColor.IsEmpty ? fg : cursorColor;
+            Color ink = cursorColor.IsEmpty ? bg :
+                (299*fill.R + 587*fill.G + 114*fill.B >= 128000 ? Color.Black : Color.White);
+            using (var b = new SolidBrush(fill)) g.FillRectangle(b,caret);
+            // Clip the original glyphs so moving into a ligature only recolors one cell.
+            if (shaped == null || !shaped.Draw(g,runRect,caret,ink))
+                DrawCellText(g,cells[row,col].Text,style == null ? FontStyle.Regular : style.FontStyle,wide,caret,ink);
+            if (style != null && (style.Underline != UnderlineStyle.None || style.Strikethrough))
+                DrawDecorations(g,caret,style,ink);
+        }
+        void PaintCursor(Graphics g,int clipLeft) {
             if (cursorShape == "block") {
-                Color fill = cursorColor.IsEmpty ? fg : cursorColor;
-                Color ink = cursorColor.IsEmpty ? bg :
-                    (299*fill.R + 587*fill.G + 114*fill.B >= 128000 ? Color.Black : Color.White);
-                using (var b = new SolidBrush(fill)) g.FillRectangle(b,caret);
-                // Clip the original glyphs so moving into a ligature only recolors one cell.
-                if (shaped == null || !shaped.Draw(g,runRect,caret,ink))
-                    DrawCellText(g,cells[row,col].Text,style == null ? FontStyle.Regular : style.FontStyle,wide,caret,ink);
-                if (style != null && (style.Underline != UnderlineStyle.None || style.Strikethrough))
-                    DrawDecorations(g,caret,style,ink);
-            } else using (var b = new SolidBrush(cursorColor.IsEmpty ? fore : cursorColor)) {
-                if (cursorShape == "horizontal") {
-                    int height = CursorThickness(ch);
-                    g.FillRectangle(b,caret.Left,caret.Bottom-height,caret.Width,height);
-                } else g.FillRectangle(b,caret.Left,caret.Top,CursorThickness(cw),ch);
+                PaintRow(g,row,row*ch,clipLeft,Rectangle.Empty,true);
+                return;
             }
+            // Bar cursors only need the cell geometry, even inside a shaped ASCII run.
+            int width = cells.GetLength(1);
+            if (col < 0 || col >= width || (col > 0 && IsWideCell(row,col-1))) return;
+            var caret = new Rectangle(col*cw,row*ch,CursorThickness(cw),ch);
+            if (cursorShape == "horizontal") {
+                caret.Width = IsWideCell(row,col) ? 2*cw : cw;
+                caret.Height = CursorThickness(ch);
+                caret.Y += ch-caret.Height;
+            }
+            using (var b = new SolidBrush(ImeCursorColor.IsEmpty ? fore : ImeCursorColor))
+                g.FillRectangle(b,caret);
+        }
+        bool IsWideCell(int r,int c) {
+            return c+1 < cells.GetLength(1) && cells[r,c+1].Text == "" && !String.IsNullOrEmpty(cells[r,c].Text);
         }
         internal bool OccupiedEdgeCell(int r,int c) {
             if (r < 0 || r >= cells.GetLength(0) || c < 0 || c >= cells.GetLength(1)) return false;
@@ -382,64 +421,76 @@ namespace Madobe {
             base.OnPaint(e);
             if (regularFont.Faces.Count == 0) return;
             var g = e.Graphics;
-            int width = cells.GetLength(1);
-            int rightEdge = ClientSize.Width;
-            for (int r=Math.Max(0,e.ClipRectangle.Top/ch); r<Math.Min(cells.GetLength(0),1+e.ClipRectangle.Bottom/ch); r++) {
-                int asciiIndex = 0;
-                for (int c=0; c<width;) {
-                    Cell cell = cells[r,c];
-                    Style s; styles.TryGetValue(cell.Style,out s);
-                    Color fg = s == null || s.Fore.IsEmpty ? fore : s.Fore;
-                    Color bg = s == null || s.Back.IsEmpty ? back : s.Back;
-                    if (s != null && s.Reverse) { var tmp=fg; fg=bg; bg=tmp; }
-                    bool wide = c+1<width && cells[r,c+1].Text == "" && !String.IsNullOrEmpty(cell.Text);
-                    int span = wide ? 2 : 1;
-                    string displayed=cell.Text;
-                    var fontStyle = s == null ? FontStyle.Regular : s.FontStyle;
-                    bool fixedPitch = fixedPitchStyles.Contains(fontStyle);
-                    // TextRenderer itself can substitute glyphs in an ASCII run. Draw separate cells when disabled.
-                    if (ligatures && !wide && SingleAscii(displayed)) {
-                        displayed = GetAsciiRun(r,c,asciiIndex++);
-                        span = displayed.Length;
-                    }
-                    var rect = new Rectangle(c*cw,r*ch,span*cw,ch);
-                    // A moving thumb can invalidate just a few pixels at the right edge.
-                    if (rect.Right <= e.ClipRectangle.Left && c+span < width) { c += span; continue; }
-                    if (bg != back) {
-                        // The last cell's background covers any remaining client pixels.
-                        int right = c+span == width ? Math.Max(rect.Right,rightEdge) : rect.Right;
-                        var rail = c+span == width && Scrollbars != null ? Scrollbars.OuterRail(r,width) : Rectangle.Empty;
-                        using (var b = new SolidBrush(bg)) {
-                            if (!rail.IsEmpty && rail.Left < right) {
-                                if (rail.Right < right) g.FillRectangle(b,rail.Right,rect.Top,right-rail.Right,ch);
-                                // Keep both colors of an occupied cell (for example reversed Visual text).
-                                // Its background ends at the cell boundary even when the client has spare pixels.
-                                right = OccupiedEdgeCell(r,width-1) ? Math.Max(rail.Left,Math.Min(rect.Right,rail.Right)) : rail.Left;
-                            }
-                            if (right > rect.Left) g.FillRectangle(b,rect.Left,rect.Top,right-rect.Left,ch);
-                        }
-                    }
-                    LigatureFont.Run shaped = null;
-                    if (!String.IsNullOrWhiteSpace(displayed)) {
-                        if (!wide && span>1) {
-                            shaped = regularFont.Ligatures(fontStyle).Shape(g,displayed,cw);
-                            if (shaped != null && !shaped.Draw(g,rect,rect,fg)) shaped = null;
-                        }
-                        if (shaped == null) {
-                            if (wide || span == 1 || fixedPitch) DrawCellText(g,displayed,fontStyle,wide,rect,fg);
-                            else for (int i=0; i<span; i++)
-                                DrawCellText(g,cells[r,c+i].Text,fontStyle,false,new Rectangle((c+i)*cw,rect.Top,cw,ch),fg);
-                        }
-                    }
-                    if (s != null && (s.Underline != UnderlineStyle.None || s.Strikethrough)) DrawDecorations(g,rect,s,fg);
-                    if (r == row && col>=c && col<c+span && (!wide || col==c) && !blinkHidden && Focused && !busy && !ImeActive)
-                        DrawCursor(g,rect,shaped,wide,s,fg,bg);
-                    c += span;
+            var clip = Rectangle.Intersect(e.ClipRectangle,ClientRectangle);
+            if (clip.Width <= 0 || clip.Height <= 0) return;
+            int first = clip.Top/ch;
+            int last = Math.Min(cells.GetLength(0),(clip.Bottom-1)/ch+1);
+            if (last-first <= 1 || !paintedRows.Paint(this,g,clip,first,last)) {
+                for (int r=first; r<last; r++) {
+                    var rail = Scrollbars == null ? Rectangle.Empty : Scrollbars.OuterRail(r,cells.GetLength(1));
+                    PaintRow(g,r,r*ch,clip.Left,rail,false);
                 }
             }
+            if (row >= first && row < last && !blinkHidden && Focused && !busy && !ImeActive)
+                PaintCursor(g,clip.Left);
             if (Scrollbars != null) Scrollbars.Paint(g,e.ClipRectangle);
             PaintIme(g);
         }
+        void PaintRow(Graphics g,int r,int top,int clipLeft,Rectangle rail,bool cursorOnly) {
+            int width = cells.GetLength(1);
+            int asciiIndex = 0;
+            for (int c=0; c<width;) {
+                Cell cell = cells[r,c];
+                Style s; styles.TryGetValue(cell.Style,out s);
+                Color fg = s == null || s.Fore.IsEmpty ? fore : s.Fore;
+                Color bg = s == null || s.Back.IsEmpty ? back : s.Back;
+                if (s != null && s.Reverse) { var tmp=fg; fg=bg; bg=tmp; }
+                bool wide = IsWideCell(r,c);
+                int span = wide ? 2 : 1;
+                string displayed=cell.Text;
+                var fontStyle = s == null ? FontStyle.Regular : s.FontStyle;
+                bool fixedPitch = fixedPitchStyles.Contains(fontStyle);
+                // TextRenderer itself can substitute glyphs in an ASCII run. Draw separate cells when disabled.
+                if (ligatures && !wide && SingleAscii(displayed)) {
+                    displayed = GetAsciiRun(r,c,asciiIndex++);
+                    span = displayed.Length;
+                }
+                var rect = new Rectangle(c*cw,top,span*cw,ch);
+                // A moving thumb can invalidate just a few pixels at the right edge.
+                if (rect.Right <= clipLeft && c+span < width) { c += span; continue; }
+                if (cursorOnly && !(col >= c && col < c+span)) { c += span; continue; }
+                LigatureFont.Run shaped = !wide && span>1 && !String.IsNullOrWhiteSpace(displayed)
+                    ? regularFont.Ligatures(fontStyle).Shape(g,displayed,cw) : null;
+                if (cursorOnly) {
+                    if (!wide || col==c) DrawBlockCursor(g,rect,shaped,wide,s,fg,bg);
+                    return;
+                }
+                if (bg != back) {
+                    // The last cell's background covers any remaining client pixels.
+                    int right = c+span == width ? Math.Max(rect.Right,ClientSize.Width) : rect.Right;
+                    using (var b = new SolidBrush(bg)) {
+                        if (c+span == width && !rail.IsEmpty && rail.Left < right) {
+                            if (rail.Right < right) g.FillRectangle(b,rail.Right,rect.Top,right-rail.Right,ch);
+                            // Keep both colors of an occupied cell (for example reversed Visual text).
+                            // Its background ends at the cell boundary even when the client has spare pixels.
+                            right = OccupiedEdgeCell(r,width-1) ? Math.Max(rail.Left,Math.Min(rect.Right,rail.Right)) : rail.Left;
+                        }
+                        if (right > rect.Left) g.FillRectangle(b,rect.Left,rect.Top,right-rect.Left,ch);
+                    }
+                }
+                if (!String.IsNullOrWhiteSpace(displayed)) {
+                    if (shaped != null && !shaped.Draw(g,rect,rect,fg)) shaped = null;
+                    if (shaped == null) {
+                        if (wide || span == 1 || fixedPitch) DrawCellText(g,displayed,fontStyle,wide,rect,fg);
+                        else for (int i=0; i<span; i++)
+                            DrawCellText(g,cells[r,c+i].Text,fontStyle,false,new Rectangle((c+i)*cw,rect.Top,cw,ch),fg);
+                    }
+                }
+                if (s != null && (s.Underline != UnderlineStyle.None || s.Strikethrough)) DrawDecorations(g,rect,s,fg);
+                c += span;
+            }
+        }
+
         [DllImport("user32")] static extern IntPtr WindowFromPoint(Point point);
         void HideMousePointer() {
             if (!mouseHide || hiddenPointerAt.HasValue || !Focused) return;
@@ -563,29 +614,30 @@ namespace Madobe {
                     else return;
                     break;
             }
-            HideMousePointer();
-            RestartCursorBlink();
             Engine.Input("<"+(e.Control?"C-":"")+(e.Alt?"A-":"")+(e.Shift?"S-":"")+key+">");
             e.SuppressKeyPress=true;
+            HideMousePointer();
+            RestartCursorBlink();
         }
         char high;
         protected override void OnKeyPress(KeyPressEventArgs e) {
             base.OnKeyPress(e);
             if (Engine == null) return;
             e.Handled=true;
-            HideMousePointer();
-            if (Char.IsHighSurrogate(e.KeyChar)) { high=e.KeyChar; return; }
+            if (Char.IsHighSurrogate(e.KeyChar)) { high=e.KeyChar; HideMousePointer(); return; }
             string value = Char.IsLowSurrogate(e.KeyChar) && high!=0 ? new string(new[]{high,e.KeyChar}) : e.KeyChar.ToString();
             high='\0';
-            RestartCursorBlink();
             Engine.CommitText(value);
+            HideMousePointer();
+            RestartCursorBlink();
         }
         protected override void Dispose(bool disposing) {
             if (disposing) {
                 ShowMousePointer();
                 blinkTimer.Dispose();
+                paintedRows.Dispose();
                 firstFrame.TrySetCanceled();
-                ClearCurls();
+                ClearUnderlineBrushes();
                 regularFont.Dispose();
                 wideFont.Dispose();
                 nerdFont.Dispose();
