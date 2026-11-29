@@ -118,6 +118,17 @@ namespace Madobe {
                 Post(() => grid.SetNerdFont((string)args[0]));
             else if (name == "madobe_ligatures" && args.Length == 1 && args[0] is bool)
                 Post(() => grid.SetLigatures((bool)args[0]));
+            else if (name == "madobe_vertical_scrollbar" && args.Length == 1)
+                Post(() => EnableVerticalScrollbar(Convert.ToInt32(args[0])));
+            else if (name == "madobe_vertical_scrollbar_view" && args.Length == 2 && args[0] is object[] && args[1] is object[])
+                Post(() => { if (grid.Scrollbars != null) grid.Scrollbars.SetViews((object[])args[0],(object[])args[1]); });
+        }
+
+        void EnableVerticalScrollbar(int channel) {
+            if (grid.Scrollbars != null) return;
+            grid.Scrollbars = new VerticalScrollbars(grid,nvim,channel);
+            using (var reader = new StreamReader(typeof(EditorWindow).Assembly.GetManifestResourceStream("Madobe.vertical_scrollbar.lua")))
+                nvim.Notify("nvim_exec_lua",reader.ReadToEnd(),new object[]{channel});
         }
 
         void Post(Action action) {

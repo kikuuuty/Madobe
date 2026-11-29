@@ -12,7 +12,7 @@ $sources = (Get-ChildItem (Join-Path $root 'src') -Filter '*.cs').FullName
 $options = @('/nologo', '/target:winexe', '/platform:x64', '/optimize+', '/unsafe', '/utf8output',
     '/codepage:65001', '/reference:System.Windows.Forms.dll', '/reference:System.Drawing.dll',
     "/reference:$wpf\PresentationCore.dll", "/reference:$wpf\WindowsBase.dll",
-    "/win32manifest:$ManifestPath", "/win32icon:$root\src\madobe.ico",
+    "/win32manifest:$ManifestPath", "/win32icon:$root\src\madobe.ico", "/resource:$root\src\vertical_scrollbar.lua,Madobe.vertical_scrollbar.lua",
     "/out:$out\madobe.exe")
 & $compiler @options @sources
 if ($LASTEXITCODE -ne 0) { throw 'Compilation failed.' }

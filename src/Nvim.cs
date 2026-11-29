@@ -214,6 +214,9 @@ namespace Madobe {
                 if vim.g.madobe_restore_ime_in_insert == true then
                     vim.rpcnotify(channel, 'madobe_restore_ime_in_insert', true)
                 end
+                if vim.g.madobe_vertical_scrollbar == true then
+                    vim.rpcnotify(channel, 'madobe_vertical_scrollbar', channel)
+                end
                 local keys = {'madobe_title_background_color', 'madobe_nerd_font', 'madobe_ligatures'}
                 local watcher = 'MadobeConfigChanged'..channel
                 vim.cmd(string.format([[

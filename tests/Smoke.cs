@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
@@ -947,10 +948,320 @@ namespace Madobe {
             frame.ShowInTaskbar = false;
             frame.Opacity = 0;
             frame.Show();
-            var grid = (EditorGrid)frame.Controls[0];
+            var grid = frame.Controls.OfType<EditorGrid>().Single();
             PumpUntil(() => grid.AllowDrop && !StartupCloaked(frame) && Convert.ToInt32(Eval(grid.Engine,"return vim.v.vim_did_enter")) == 1,
                 "enable Explorer drops after attaching Neovim");
             return grid;
+        }
+
+        static void ScrollMouse(EditorScrollBar bar,int message,int x,int y) {
+            var point = new IntPtr(((y+bar.Bounds.Top)<<16)|((x+bar.Bounds.Left)&0xffff));
+            SendMessage(bar.Grid.Handle,message,message == 0x202 ? IntPtr.Zero : new IntPtr(1),point);
+        }
+
+        static void DragScrollBar(EditorScrollBar bar,bool toEnd) {
+            var thumb = bar.ThumbBounds;
+            Check(!thumb.IsEmpty,"find a draggable vertical scrollbar");
+            int x = thumb.Left+thumb.Width/2, y = thumb.Top+thumb.Height/2;
+            ScrollMouse(bar,0x201,x,y);
+            y = toEnd ? bar.Bounds.Height+12 : -12;
+            ScrollMouse(bar,0x200,x,y);
+            ScrollMouse(bar,0x202,x,y);
+        }
+
+        static EditorScrollBar BarFor(EditorGrid grid,int window) {
+            return grid.Scrollbars == null ? null : grid.Scrollbars.Bars.SingleOrDefault(bar => bar.WindowId == window);
+        }
+
+        static void ScrollbarAppearance(EditorScrollBar bar) {
+            var grid = bar.Grid;
+            bar.Hover(false);
+            var idle = bar.ThumbBounds;
+            var original = grid.BackColor;
+            foreach (var bg in new[]{Color.FromArgb(25,28,33),Color.FromArgb(245,246,248)}) {
+                grid.BackColor = bg;
+                using (var bitmap = Snapshot(grid)) {
+                    var sample = bitmap.GetPixel(bar.Bounds.Left+idle.Left+idle.Width/2,bar.Bounds.Top+idle.Top+idle.Height/2);
+                    Check(bg.R < 100 ? sample.R > bg.R : sample.R < bg.R,"paint a contrasting thumb on "+bg.Name);
+                    Check(bitmap.GetPixel(bar.Bounds.Left,bar.Bounds.Bottom-1).ToArgb() == bg.ToArgb(),"keep the scrollbar track in the background color");
+                }
+            }
+            grid.BackColor = original;
+            bar.Hover(true);
+            Check(bar.ThumbBounds.Width > idle.Width && bar.ThumbBounds.Height == idle.Height,"widen the thumb on hover without moving its endpoints");
+        }
+
+        static void VerticalDragTracking(Nvim n,EditorScrollBar bar,string dir) {
+            string file = Path.Combine(dir,"drag-1000.txt");
+            var lines = new string[1000];
+            for (int i=0;i<lines.Length;i++) lines[i] = "line "+(i+1);
+            File.WriteAllLines(file,lines);
+            Rpc(n,"nvim_exec_lua","vim.cmd.edit(vim.fn.fnameescape(...)); vim.o.scrolloff=0",new object[]{file});
+            PumpUntil(() => bar.NeedsScroll && !bar.ThumbBounds.IsEmpty,"open a 1000-line file with a vertical scrollbar");
+            var thumb = bar.ThumbBounds;
+            int grab = thumb.Height/2, x = thumb.Left+thumb.Width/2, start = thumb.Top+grab;
+            int travel = bar.Bounds.Height-2*thumb.Top-thumb.Height;
+            int rows = Convert.ToInt32(Eval(n,"return vim.fn.line('w$')"));
+            Action<int,int> mouse = (message,y) => ScrollMouse(bar,message,x,y);
+            mouse(0x201,start);
+            mouse(0x200,start+travel/2);
+            PumpUntil(() => bar.Grid.Capture && bar.ThumbBounds.Y+grab == start+travel/2 &&
+                Math.Abs(Convert.ToInt32(Eval(n,"return vim.fn.line('w0')"))-(1+(lines.Length-rows)/2)) <= 2,
+                "follow the held thumb to the middle of the file");
+            int end = start+travel/4;
+            int painted = -1;
+            PaintEventHandler recordPaint = (s,e) => painted = bar.ThumbBounds.Y+grab;
+            bar.Grid.Paint += recordPaint;
+            mouse(0x200,start+3*travel/4);
+            mouse(0x200,end);
+            bar.Grid.Paint -= recordPaint;
+            Check(painted == end,"paint a fast reversal immediately");
+            mouse(0x202,end);
+            Check(!bar.Grid.Capture && bar.ThumbBounds.Y+grab == end,"keep the released thumb at the pointer while Neovim catches up");
+            int target = 1+(int)Math.Round((lines.Length-rows)*(double)(end-start)/travel);
+            PumpUntil(() => {
+                if (Math.Abs(bar.ThumbBounds.Y+grab-end) > 1) throw new Exception("Stale viewport moved the released thumb");
+                return Convert.ToInt32(Eval(n,"return vim.fn.line('w0')")) == target;
+            },"apply the last drag position after reversing direction");
+            n.Input("gg");
+            PumpUntil(() => bar.ThumbBounds.Y == thumb.Top,"resume following keyboard scrolling after release");
+            Eval(n,"vim.cmd.enew()");
+        }
+
+        static void CheckScrollbarRows(EditorGrid grid,EditorScrollBar bar,int columns) {
+            var n = grid.Engine;
+            Eval(n,@"vim.cmd('set laststatus=3 cmdheight=2 mouse=a')
+                vim.api.nvim_set_hl(0,'EdgeTest',{bg='#285640'})
+                vim.o.statusline='%=%#EdgeTest#%1@v:lua.EdgeClick@Z%T'
+                _G.EdgeClick=function() vim.g.edge_click=vim.fn.getmousepos().screencol end
+                vim.cmd('set cursorline guicursor=n:block-blinkon0')
+                vim.cmd('highlight CursorLine guibg=#3969ab gui=NONE')
+                vim.fn.setline(1,string.rep('W',vim.o.columns))
+                vim.fn.setline(2,string.rep(' ',vim.o.columns-2)..'界')
+                vim.api.nvim_win_set_cursor(0,{5,0})
+                vim.cmd('redraw!')");
+            int ch = grid.CellSize.Height, statusY = (grid.Rows-3)*ch;
+            int lastPixel = grid.ClientSize.Width-1;
+            PumpUntil(() => bar.Bounds.Bottom == statusY && (bool)Eval(n,
+                "return vim.fn.screenstring(vim.o.lines-2,vim.o.columns)=='Z'"),
+                "right-align the native statusline in the last column above a two-row command line");
+            using (var image = Snapshot(grid)) {
+                Check((image.GetPixel(lastPixel,statusY+ch-1).ToArgb() & 0xffffff) == 0x285640,
+                    "paint the statusline highlight through the last client pixel with a visible scrollbar");
+            }
+            int lineY = bar.Bounds.Height/2;
+            int center = (columns-1)*grid.CellSize.Width+grid.CellSize.Width/2;
+            Check(!bar.Bounds.Contains(center,lineY) &&
+                grid.Scrollbars.HitTest(new Point(lastPixel,statusY+ch/2)) == null &&
+                grid.GetChildAtPoint(new Point(lastPixel,statusY+2*ch)) == null,
+                "leave the final text cell selectable and both bottom rows outside the scrollbar hit area");
+            var bars = grid.Scrollbars;
+            int overlap = columns*grid.CellSize.Width-bar.Bounds.Left;
+            Check(overlap > 0 && bar.ThumbBounds.Top < ch && bar.ThumbBounds.Bottom > ch,
+                "exercise the thumb over the last ASCII and wide glyphs");
+            using (var image = Snapshot(grid)) {
+                Check((image.GetPixel(bar.Bounds.Left-1,5*ch-1).ToArgb() & 0xffffff) == 0x3969ab &&
+                    image.GetPixel(bar.Bounds.Left,5*ch-1).ToArgb() == grid.BackColor.ToArgb(),
+                    "stop the current-line highlight at the scrollbar");
+                grid.Scrollbars = null;
+                try {
+                    using (var reference = Snapshot(grid))
+                        Check(SamePixels(reference,image,new Rectangle(bar.Bounds.Left,0,overlap,2*ch)),
+                            "draw the rightmost ASCII glyph and wide continuation exactly as without a thumb");
+                } finally { grid.Scrollbars = bars; }
+            }
+            Check(bars.HitTest(new Point(bar.Bounds.Left,ch/2)) == null &&
+                bars.HitTest(new Point(bar.Bounds.Left,ch+ch/2)) == null &&
+                bars.HitTest(new Point(bar.Bounds.Left,2*ch+ch/2)) == bar,
+                "give the text cells mouse priority while keeping the blank track draggable");
+            var accessible = grid.AccessibilityObject.GetChild(0);
+            Check(accessible.Role == AccessibleRole.ScrollBar && accessible.Bounds == grid.RectangleToScreen(bar.Bounds),
+                "expose the painted scrollbar with its current screen bounds");
+            string edgeInk = (grid.BackColor.ToArgb() & 0xffffff).ToString("x6");
+            Eval(n,"vim.fn.setline(5,string.rep(' ',vim.o.columns)); vim.cmd('highlight Visual guifg=#"+edgeInk+
+                " guibg=#594079 gui=NONE'); vim.cmd('normal! gg')");
+            n.Input("V4j");
+            PumpUntil(() => {
+                using (var image = Snapshot(grid))
+                    return (image.GetPixel(bar.Bounds.Left-1,5*ch-1).ToArgb() & 0xffffff) == 0x594079 &&
+                        image.GetPixel(bar.Bounds.Left,5*ch-1).ToArgb() == grid.BackColor.ToArgb();
+            },"stop the full-line Visual selection before the scrollbar");
+            using (var image = Snapshot(grid)) {
+                grid.Scrollbars = null;
+                try {
+                    using (var reference = Snapshot(grid)) {
+                        Check(SamePixels(reference,image,new Rectangle(bar.Bounds.Left,0,overlap,2*ch)),
+                            "preserve selected edge glyphs even when their ink matches the track");
+                        Check(image.GetPixel(lastPixel,0).ToArgb() == grid.BackColor.ToArgb(),
+                            "stop the selected glyph background at its cell boundary");
+                    }
+                } finally { grid.Scrollbars = bars; }
+            }
+            n.Input("<Esc>");
+            var textPoint = new IntPtr(((ch/2)<<16)|bar.Bounds.Left);
+            SendMessage(grid.Handle,0x201,new IntPtr(1),textPoint);
+            SendMessage(grid.Handle,0x202,IntPtr.Zero,textPoint);
+            PumpUntil(() => (bool)Eval(n,"return vim.fn.line('.')==1 and vim.fn.virtcol('.')==vim.o.columns"),
+                "click the part of the last glyph that overlaps the scrollbar");
+            grid.SetCursorColors("#ee5588","#ee5588");
+            Eval(n,"vim.fn.setline(1,string.rep(' ',vim.o.columns)); vim.api.nvim_win_set_cursor(0,{1,vim.o.columns-1}); vim.cmd('redraw!')");
+            PumpUntil(() => {
+                using (var image = Snapshot(grid))
+                    return (image.GetPixel(bar.Bounds.Left,ch/2).ToArgb() & 0xffffff) == 0xee5588;
+            },"keep the block cursor on a final space in front of the thumb");
+            Check(bars.HitTest(new Point(bar.Bounds.Left,ch/2)) == null,"give the final cursor cell mouse priority");
+            var point = new IntPtr(((statusY+ch/2)<<16)|lastPixel);
+            SendMessage(grid.Handle,0x201,new IntPtr(1),point);
+            SendMessage(grid.Handle,0x202,IntPtr.Zero,point);
+            PumpUntil(() => Convert.ToInt32(Eval(n,"return vim.g.edge_click")) == columns,
+                "deliver a click at the far right to the last statusline item");
+            n.Input(":"+new string(' ',columns-4)+"xy");
+            PumpUntil(() => (bool)Eval(n,"return vim.fn.screenstring(vim.o.lines-1,vim.o.columns-1)=='y'"),
+                "type to the right edge of the command line with the scrollbar visible");
+            n.Input("<Esc>");
+            Eval(n,"vim.fn.setline(1,{'short','short'}); vim.api.nvim_win_set_cursor(0,{1,0}); vim.cmd('set cmdheight=1 laststatus=2 statusline& nocursorline')");
+            PumpUntil(() => bar.Bounds.Bottom == (grid.Rows-2)*ch,"restore the normal text height for split tests");
+        }
+
+        static void CheckVerticalScrollbar(EditorWindow frame,EditorGrid grid,EditorScrollBar right,string dir) {
+            var n = grid.Engine;
+            frame.ClientSize = new Size(grid.Columns*grid.CellSize.Width+1,frame.ClientSize.Height);
+            int columns = Convert.ToInt32(Eval(n,"return vim.o.columns"));
+            VerticalDragTracking(n,right,dir);
+            Eval(n,@"vim.api.nvim_buf_set_lines(0,0,-1,false,vim.fn['repeat']({'short'},400))
+                vim.o.scrolloff=0");
+            PumpUntil(() => right.NeedsScroll && !right.ThumbBounds.IsEmpty,"show the vertical scrollbar for a long buffer");
+            Check(right.Bounds.Right == frame.ClientSize.Width && grid.Bounds == frame.ClientRectangle &&
+                grid.Columns == columns && Convert.ToInt32(Eval(n,"return vim.o.columns")) == columns,
+                "keep every Neovim column when the outer scrollbar appears");
+            CheckScrollbarRows(grid,right,columns);
+            int railHeight = right.Bounds.Height, thumbHeight = right.ThumbBounds.Height;
+            int duplicate = Convert.ToInt32(Eval(n,"vim.cmd('vsp'); return vim.api.nvim_get_current_win()"));
+            PumpUntil(() => BarFor(grid,duplicate) != null && BarFor(grid,duplicate).NeedsScroll,"show both scrollbars on the first :vsp");
+            var other = BarFor(grid,duplicate);
+            Check(right.Bounds.Height == railHeight && other.Bounds.Height == railHeight &&
+                right.ThumbBounds.Height == thumbHeight && other.ThumbBounds.Height == thumbHeight,
+                String.Format("keep rail/thumb heights on :vsp: before {0}/{1}, original {2}/{3}, new {4}/{5} px",
+                    railHeight,thumbHeight,right.Bounds.Height,right.ThumbBounds.Height,other.Bounds.Height,other.ThumbBounds.Height));
+            Eval(n,"vim.cmd('close')");
+            PumpUntil(() => other.Removed && right.Bounds.Height == railHeight && right.ThumbBounds.Height == thumbHeight,
+                "keep scrollbar dimensions after closing the vertical split");
+            ScrollbarAppearance(right);
+            SetFocus(grid.Handle);
+            DragScrollBar(right,true);
+            PumpUntil(() => Convert.ToInt32(Eval(n,"return vim.fn.line('w$')")) == 400,"drag vertically to the last line");
+            Check(grid.Focused,"preserve editor keyboard focus during scrollbar drags");
+            var original = right;
+            int split = Convert.ToInt32(Eval(n,@"vim.g.scroll_original=vim.api.nvim_get_current_win()
+                vim.cmd('leftabove vnew'); return vim.api.nvim_get_current_win()"));
+            PumpUntil(() => BarFor(grid,split) != null && !BarFor(grid,split).NeedsScroll && original.NeedsScroll,
+                "keep the original scrollbar when an empty split is active");
+            right = BarFor(grid,split);
+            Eval(n,"vim.api.nvim_buf_set_lines(0,0,-1,false,vim.fn['repeat']({'split'},1200))");
+            PumpUntil(() => right.NeedsScroll && right.Bounds.Left < original.Bounds.Left && right.Bounds.Width < grid.CellSize.Width,
+                "put the inner scrollbar in the separator and leave room to resize the split");
+            int separatorX = right.Bounds.Right, y = right.Bounds.Top + right.Bounds.Height/2;
+            Eval(n,"vim.o.mouse='a'");
+            int previousX = right.Bounds.Left;
+            var grip = new IntPtr((y<<16)|separatorX);
+            int widerX = separatorX+3*grid.CellSize.Width;
+            var wider = new IntPtr((y<<16)|widerX);
+            SendMessage(grid.Handle,0x201,new IntPtr(1),grip);
+            PumpUntil(() => Convert.ToInt32(Eval(n,"return vim.fn.getmousepos().screencol")) == 1+separatorX/grid.CellSize.Width,
+                "press the uncovered separator cell before moving the mouse");
+            // WM_MOUSEMOVE reads the physical button state in WinForms; supply the held button in this simulated drag.
+            typeof(EditorGrid).GetMethod("OnMouseMove",System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
+                .Invoke(grid,new object[]{new MouseEventArgs(MouseButtons.Left,0,widerX,y,0)});
+            PumpUntil(() => right.Bounds.Left == previousX+3*grid.CellSize.Width,"drag the separator beside its scrollbar to resize the split");
+            SendMessage(grid.Handle,0x202,IntPtr.Zero,wider);
+            Eval(n,"vim.g.scroll_old_top=vim.fn.getwininfo(vim.g.scroll_original)[1].topline");
+            DragScrollBar(right,true);
+            PumpUntil(() => (bool)Eval(n,@"return vim.fn.line('w$')==1200
+                and vim.fn.getwininfo(vim.g.scroll_original)[1].topline==vim.g.scroll_old_top"),"scroll only the active split");
+            n.Input("i");
+            PumpUntil(() => (string)Eval(n,"return vim.api.nvim_get_mode().mode") == "i","enter Insert mode in the active split");
+            DragScrollBar(original,false);
+            PumpUntil(() => (bool)Eval(n,@"return vim.fn.getwininfo(vim.g.scroll_original)[1].topline==1
+                and vim.fn.line('w$')==1200 and vim.api.nvim_get_mode().mode=='i'") &&
+                Convert.ToInt32(Eval(n,"return vim.api.nvim_get_current_win()")) == split,
+                "drag the inactive split without changing the active window, Insert mode or its view");
+            n.Input("<Esc>");
+            int top = Convert.ToInt32(Eval(n,"vim.cmd('aboveleft split'); vim.wo.winbar='Title'; return vim.api.nvim_get_current_win()"));
+            PumpUntil(() => BarFor(grid,top) != null && BarFor(grid,top).NeedsScroll && BarFor(grid,top).Bounds.Bottom <= right.Bounds.Top &&
+                BarFor(grid,top).Bounds.Top >= grid.CellSize.Height && original.Bounds.Height > right.Bounds.Height,
+                "place independent bars in a nested split below its winbar and above its statusline");
+            var upper = BarFor(grid,top);
+            DragScrollBar(right,false);
+            PumpUntil(() => Convert.ToInt32(Eval(n,"return vim.fn.getwininfo("+split+")[1].topline")) == 1 &&
+                Convert.ToInt32(Eval(n,"return vim.fn.line('w$')")) == 1200,"keep separate views of the same buffer");
+            int oldHeight = upper.Bounds.Height;
+            int textRows = Convert.ToInt32(Eval(n,"vim.cmd('resize 4'); return vim.fn.getwininfo(vim.api.nvim_get_current_win())[1].height"));
+            PumpUntil(() => upper.Bounds.Height != oldHeight && upper.Bounds.Height == textRows*grid.CellSize.Height,"resize the rail with its split");
+            Eval(n,@"local info=vim.fn.getwininfo(vim.api.nvim_get_current_win())[1]
+                vim.g.scroll_float=vim.api.nvim_open_win(vim.api.nvim_create_buf(false,true),false,
+                    {relative='editor',row=info.winrow,col=info.wincol+info.width-2,width=5,height=2,style='minimal',border='none'})");
+            PumpUntil(() => grid.Scrollbars.HitTest(new Point(upper.Bounds.X+1,upper.Bounds.Y+1)) == null,"leave a floating window in front of the inner scrollbar");
+            Eval(n,"vim.api.nvim_win_close(vim.g.scroll_float,true)");
+            PumpUntil(() => grid.Scrollbars.HitTest(new Point(upper.Bounds.X+1,upper.Bounds.Y+1)) == upper,"restore the inner scrollbar after closing a float");
+            Eval(n,"vim.cmd('tabnew')");
+            PumpUntil(() => right.Removed && original.Removed && upper.Removed && grid.Bounds == frame.ClientRectangle,
+                "release the previous tab's scrollbar controls on an empty tab");
+            Eval(n,"vim.cmd('tabclose'); vim.cmd('close'); vim.api.nvim_set_current_win("+split+")");
+            PumpUntil(() => BarFor(grid,top) == null && BarFor(grid,split) != null && BarFor(grid,split).NeedsScroll &&
+                grid.Scrollbars.Bars.Count() == 2,"restore the tab layout and remove the closed split");
+            right = BarFor(grid,split);
+            n.Input("gg");
+            PumpUntil(() => right.ThumbBounds.Y < 8,"follow keyboard scrolling");
+            Eval(n,"vim.cmd('1,800fold')");
+            PumpUntil(() => right.ThumbBounds.Height > right.Bounds.Height/2,"represent a closed fold at the top of a long buffer");
+            DragScrollBar(right,true);
+            PumpUntil(() => Convert.ToInt32(Eval(n,"return vim.fn.line('w$')")) == 1200,"reach the last line when the starting view contains a large fold");
+            Eval(n,@"vim.cmd('enew!'); vim.wo.wrap=true
+                vim.api.nvim_set_current_line(string.rep('x',20000))");
+            PumpUntil(() => !right.ThumbBounds.IsEmpty && right.ThumbBounds.Y < 8,
+                "show a vertical thumb for a single wrapped line taller than the window");
+            DragScrollBar(right,true);
+            PumpUntil(() => right.ThumbBounds.Y > right.Bounds.Height/2 &&
+                Convert.ToInt32(Eval(n,"return vim.fn.winsaveview().skipcol")) > 15000,"drag within a long wrapped line");
+            DragScrollBar(right,false);
+            PumpUntil(() => Convert.ToInt32(Eval(n,"return vim.fn.winsaveview().skipcol")) == 0,"return to the start of a wrapped line");
+            Eval(n,"vim.api.nvim_buf_set_lines(vim.api.nvim_win_get_buf(vim.g.scroll_original),0,-1,false,{'fits'})");
+            PumpUntil(() => !BarFor(grid,original.WindowId).NeedsScroll && right.NeedsScroll && grid.Bounds == frame.ClientRectangle,
+                "keep the full grid width when only an inner split needs to scroll");
+        }
+
+        static void Scrollbars(string dir) {
+            string config = Path.Combine(dir,"vertical_scrollbar.lua"), state = Path.Combine(dir,"scrollbar-state.txt");
+            foreach (string setting in new[]{"nil","false","{vertical=true}","true"}) {
+                File.WriteAllText(config,"vim.g.madobe_vertical_scrollbar="+setting+"\nvim.o.wrap=false\n");
+                using (var frame = new EditorWindow(new[]{"-u",config},state)) {
+                    var grid = ShowTestWindow(frame);
+                    var n = grid.Engine;
+                    bool enabled = setting == "true";
+                    int win = Convert.ToInt32(Eval(n,"return vim.api.nvim_get_current_win()"));
+                    PumpUntil(() => (BarFor(grid,win) != null) == enabled && grid.Controls.Count == 0,
+                        "create only the configured vertical control for "+setting);
+                    var right = BarFor(grid,win);
+                    Eval(n,@"vim.api.nvim_set_current_line(string.rep('日',500))
+                        vim.cmd('normal! $')");
+                    PumpUntil(() => Convert.ToInt32(Eval(n,"return vim.fn.winsaveview().leftcol")) > 0 &&
+                        grid.Bounds == frame.ClientRectangle,"scroll a wide line with Neovim using the whole client area for "+setting);
+                    if (!enabled) {
+                        Eval(n,"vim.cmd('split'); vim.cmd('vsplit')");
+                        Check((bool)Eval(n,@"for name in pairs(vim.api.nvim_get_namespaces()) do
+                                if name:match('^madobe%.vertical_scrollbar%.') then return false end
+                            end
+                            return not vim.iter(vim.api.nvim_get_autocmds({})):any(function(a)
+                                return (a.group_name or ''):match('^MadobeVerticalScrollbar') end)") &&
+                            grid.Scrollbars == null,"install no scrollbar observers or split controls for "+setting);
+                    } else {
+                        Eval(n,"vim.cmd('enew!')");
+                        CheckVerticalScrollbar(frame,grid,right,dir);
+                    }
+                    n.Notify("nvim_command","qa!");
+                    PumpUntil(() => frame.IsDisposed,"close scrollbar test window");
+                }
+            }
         }
 
         static Bitmap FontSnapshot(EditorGrid grid,string lua) {
@@ -1116,19 +1427,24 @@ namespace Madobe {
             }
         }
 
-        static void InsertImeConfigNotifications(Nvim server,string pipe) {
+        static void OptionalConfigNotifications(Nvim server,string pipe) {
+            // An old init.lua may still contain the retired table setting.
+            Eval(server,"vim.g.madobe_scrollbars = {vertical=true,horizontal=true}");
             foreach (string setting in new[]{"true","false","nil"}) {
-                Eval(server,"vim.g.madobe_restore_ime_in_insert = "+setting);
+                Eval(server,"vim.g.madobe_restore_ime_in_insert = "+setting+
+                    "\nvim.g.madobe_vertical_scrollbar = "+setting);
                 using (var client = new Nvim()) {
-                    int received = 0;
+                    int received = 0, scrollbars = 0;
                     client.Notification += (name,args) => {
                         if (name == "madobe_restore_ime_in_insert") Interlocked.Increment(ref received);
+                        if (name == "madobe_vertical_scrollbar") Interlocked.Increment(ref scrollbars);
                     };
                     client.Connect(pipe).GetAwaiter().GetResult();
                     // AttachUi awaits the configuration RPC, so earlier notifications have been delivered.
                     client.AttachUi(80,24).GetAwaiter().GetResult();
                     int expected = setting == "true" ? 1 : 0;
                     Check(Volatile.Read(ref received) == expected,"send "+expected+" Insert IME configuration notifications for "+setting);
+                    Check(Volatile.Read(ref scrollbars) == expected,"send "+expected+" scrollbar setup notifications for "+setting);
                     client.DetachUi().GetAwaiter().GetResult();
                 }
             }
@@ -1141,11 +1457,12 @@ namespace Madobe {
                 server.Start(dir,"--headless","--clean","--listen",pipe);
                 Until(() => (bool)Eval(server,"return vim.v.vim_did_enter==1"),"start an independent headless Neovim");
                 Check(pipe == (string)Eval(server,"return vim.v.servername"),"connect using the published Windows pipe address");
-                InsertImeConfigNotifications(server,pipe);
+                OptionalConfigNotifications(server,pipe);
                 string tcp = (string)Eval(server,@"vim.api.nvim_set_current_line('未保存')
                     vim.cmd('split')
                     vim.keymap.set('n','<X1Mouse>','custom')
                     vim.g.madobe_title_background_color='#263748'
+                    vim.g.madobe_vertical_scrollbar=true
                     return vim.fn.serverstart('127.0.0.1:0')");
                 var pid = Eval(server,"return vim.fn.getpid()");
                 // Stand in for a terminal UI that was already showing this session.
@@ -1161,6 +1478,10 @@ namespace Madobe {
                     Check((bool)Eval(server,"return #vim.api.nvim_list_uis()==2"),"keep the original UI connected");
                     Rpc(server,"nvim_ui_detach");
                     var other = ShowTestWindow(second);
+                    var chan = Convert.ToInt32(((object[])Rpc(grid.Engine,"nvim_get_api_info"))[0]);
+                    var otherChan = Convert.ToInt32(((object[])Rpc(other.Engine,"nvim_get_api_info"))[0]);
+                    string observers = "return {vim.fn.exists('#MadobeVerticalScrollbar"+chan+"'),vim.fn.exists('#MadobeVerticalScrollbar"+otherChan+"')}";
+                    PumpUntil(() => Convert.ToInt32(((object[])Eval(server,observers))[1]) == 1,"attach a viewport observer for each enabled GUI");
                     Check(pid.Equals(Eval(other.Engine,"return vim.fn.getpid()")) &&
                         (bool)Eval(server,"return #vim.api.nvim_list_uis()==2"),"attach a second GUI via TCP");
                     grid.Engine.Input("A");
@@ -1168,6 +1489,8 @@ namespace Madobe {
                     grid.Engine.Input("<Esc>");
                     first.Close();
                     PumpUntil(() => first.IsDisposed,"detach the pipe GUI with unsaved edits");
+                    var remaining = (object[])Eval(server,observers);
+                    Check(Convert.ToInt32(remaining[0]) == 0 && Convert.ToInt32(remaining[1]) == 1,"remove only the detached GUI's scrollbar observer");
                     Check((bool)Eval(other.Engine,@"return #vim.api.nvim_list_uis()==1 and vim.bo.modified
                         and vim.api.nvim_get_current_line()=='未保存 編集'"),"preserve pending input and the other attached UI");
                     Eval(server,"vim.g.madobe_title_background_color='#451234'");
@@ -1572,7 +1895,7 @@ namespace Madobe {
             using (var dispatch = new Control()) {
                 dispatch.CreateControl();
                 dispatch.BeginInvoke((Action)(() => {
-                    try { StartupErrors(args[0]); StartupPresentation(args[0]); CachedRowScrolling(); ProgrammingLigatures(args[0]); AttachToServer(args[0]); FontFamilyNames(); Candidates(); Editor(args[0]); NerdFont(args[0]); StartupArguments(args[0]); DropAndPlacement(args[0]); }
+                    try { StartupErrors(args[0]); StartupPresentation(args[0]); Scrollbars(args[0]); CachedRowScrolling(); ProgrammingLigatures(args[0]); AttachToServer(args[0]); FontFamilyNames(); Candidates(); Editor(args[0]); NerdFont(args[0]); StartupArguments(args[0]); DropAndPlacement(args[0]); }
                     catch (Exception ex) { Console.Error.WriteLine(ex); exitCode = 1; }
                     finally { Application.ExitThread(); }
                 }));

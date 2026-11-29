@@ -48,11 +48,13 @@ namespace Madobe {
         bool blinkHidden;
         object[] cursorStyles = new object[0];
         public Nvim Engine;
+        internal VerticalScrollbars Scrollbars;
         bool receivedGridLine;
         readonly TaskCompletionSource<bool> firstFrame = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         public Task FirstFrame { get { return firstFrame.Task; } }
         public event Action GeometryChanged;
         public event Action<string> TitleChanged;
+        internal Size CellSize { get { return new Size(cw,ch); } }
         public int Columns { get { return Math.Max(12,ClientSize.Width / cw); } }
         public int Rows { get { return Math.Max(3,ClientSize.Height / ch); } }
         public EditorGrid() {
@@ -369,6 +371,13 @@ namespace Madobe {
                 } else g.FillRectangle(b,caret.Left,caret.Top,CursorThickness(cw),ch);
             }
         }
+        internal bool OccupiedEdgeCell(int r,int c) {
+            if (r < 0 || r >= cells.GetLength(0) || c < 0 || c >= cells.GetLength(1)) return false;
+            // A wide character owns its empty continuation cell as well.
+            if (c > 0 && cells[r,c].Text == "") c--;
+            return !String.IsNullOrWhiteSpace(cells[r,c].Text) || (r == row && c == col);
+        }
+
         protected override void OnPaint(PaintEventArgs e) {
             base.OnPaint(e);
             if (regularFont.Faces.Count == 0) return;
@@ -394,10 +403,21 @@ namespace Madobe {
                         span = displayed.Length;
                     }
                     var rect = new Rectangle(c*cw,r*ch,span*cw,ch);
+                    // A moving thumb can invalidate just a few pixels at the right edge.
+                    if (rect.Right <= e.ClipRectangle.Left && c+span < width) { c += span; continue; }
                     if (bg != back) {
                         // The last cell's background covers any remaining client pixels.
                         int right = c+span == width ? Math.Max(rect.Right,rightEdge) : rect.Right;
-                        using (var b = new SolidBrush(bg)) g.FillRectangle(b,rect.Left,rect.Top,right-rect.Left,ch);
+                        var rail = c+span == width && Scrollbars != null ? Scrollbars.OuterRail(r,width) : Rectangle.Empty;
+                        using (var b = new SolidBrush(bg)) {
+                            if (!rail.IsEmpty && rail.Left < right) {
+                                if (rail.Right < right) g.FillRectangle(b,rail.Right,rect.Top,right-rail.Right,ch);
+                                // Keep both colors of an occupied cell (for example reversed Visual text).
+                                // Its background ends at the cell boundary even when the client has spare pixels.
+                                right = OccupiedEdgeCell(r,width-1) ? Math.Max(rail.Left,Math.Min(rect.Right,rail.Right)) : rail.Left;
+                            }
+                            if (right > rect.Left) g.FillRectangle(b,rect.Left,rect.Top,right-rect.Left,ch);
+                        }
                     }
                     LigatureFont.Run shaped = null;
                     if (!String.IsNullOrWhiteSpace(displayed)) {
@@ -417,6 +437,7 @@ namespace Madobe {
                     c += span;
                 }
             }
+            if (Scrollbars != null) Scrollbars.Paint(g,e.ClipRectangle);
             PaintIme(g);
         }
         [DllImport("user32")] static extern IntPtr WindowFromPoint(Point point);
@@ -462,18 +483,25 @@ namespace Madobe {
                 default: return null;
             }
         }
-        bool imeMouseDown;
+        bool imeMouseDown, scrollbarMouseDown;
         protected override void OnMouseDown(MouseEventArgs e) {
             ShowMousePointer();
             base.OnMouseDown(e);
             Focus();
             imeMouseDown = ImeActive;
+            scrollbarMouseDown = !imeMouseDown && Scrollbars != null && Scrollbars.Press(e);
+            if (scrollbarMouseDown) return;
             if (imeMouseDown) {
                 if (e.Button == MouseButtons.Left) SelectCandidate(e.Location);
             } else MouseInput(ButtonName(e.Button),"press",e);
         }
         protected override void OnMouseUp(MouseEventArgs e) {
             base.OnMouseUp(e);
+            if (scrollbarMouseDown && e.Button == MouseButtons.Left) {
+                scrollbarMouseDown = false;
+                Scrollbars.Release(e);
+                return;
+            }
             if (!imeMouseDown) MouseInput(ButtonName(e.Button),"release",e);
             imeMouseDown = false;
         }
@@ -481,9 +509,19 @@ namespace Madobe {
             // Windows can send WM_MOUSEMOVE again at the same screen position.
             if (hiddenPointerAt.HasValue && hiddenPointerAt.Value != PointToScreen(e.Location)) ShowMousePointer();
             base.OnMouseMove(e);
+            if (!imeMouseDown && !ImeActive && Scrollbars != null && Scrollbars.Move(e)) return;
+            if (scrollbarMouseDown) return;
             if (!imeMouseDown && e.Button != MouseButtons.None) MouseInput(ButtonName(e.Button),"drag",e);
         }
-        protected override void OnMouseLeave(EventArgs e) { ShowMousePointer(); base.OnMouseLeave(e); }
+        protected override void OnMouseCaptureChanged(EventArgs e) {
+            base.OnMouseCaptureChanged(e);
+            if (!Capture && Scrollbars != null) Scrollbars.EndCapture();
+        }
+        protected override void OnMouseLeave(EventArgs e) {
+            ShowMousePointer();
+            if (Scrollbars != null) Scrollbars.Leave();
+            base.OnMouseLeave(e);
+        }
         protected override void OnMouseWheel(MouseEventArgs e) {
             ShowMousePointer();
             base.OnMouseWheel(e);
