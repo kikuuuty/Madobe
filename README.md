@@ -10,11 +10,11 @@ Madobe は別途インストールした Neovim を使用します。Neovim 0.11
 
 Madobe が `nvim.exe` を見つけられない場合は、PowerShell で `where.exe nvim.exe` を実行して PATH から見つかる場所を確認できます。`MADOBE_NVIM` を設定している場合はその値が優先されます。`& $env:MADOBE_NVIM --version` で指定先の Neovim のバージョンを確認できます。
 
-`Madobe-<バージョン>-Setup-x64.exe` をダブルクリックしてインストールし、スタートメニューから「Madobe」を起動します。管理者権限は不要です。既定のインストール先は `%LOCALAPPDATA%\Programs\Madobe` です。更新するときは新しいセットアップを実行し、削除するときは Windows の「設定」→「アプリ」→「インストールされているアプリ」から「Madobe」を選びます。
+`Madobe-<バージョン>-Setup-x64.exe` をダブルクリックしてインストールし、スタートメニューから「Madobe」を起動します。インストールには管理者権限が必要です。既定のインストール先は `%ProgramFiles%\Madobe` で、すべてのユーザーがスタートメニューから起動できます。更新するときは新しいセットアップを実行し、削除するときは Windows の「設定」→「アプリ」→「インストールされているアプリ」から「Madobe」を選びます。
 
 ## コマンドラインからの起動
 
-以下はソースからビルドした場合の例です。インストール版では `.\bin\madobe.exe` の代わりに `& "$env:LOCALAPPDATA\Programs\Madobe\madobe.exe"` を使えます。手動で配置するときは `madobe.exe.config` を実行ファイルの隣に置いてください。
+以下はソースからビルドした場合の例です。既定の場所にインストールした場合は `.\bin\madobe.exe` の代わりに `& "$env:ProgramFiles\Madobe\madobe.exe"` を使えます。手動で配置するときは `madobe.exe.config` を実行ファイルの隣に置いてください。
 
 ```powershell
 .\bin\madobe.exe

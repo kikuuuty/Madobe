@@ -4,8 +4,8 @@ AppName=Madobe
 AppVersion={#AppVersion}
 AppPublisher=kikuuuty
 VersionInfoVersion={#AppVersion}
-DefaultDirName={localappdata}\Programs\Madobe
-PrivilegesRequired=lowest
+DefaultDirName={autopf}\Madobe
+PrivilegesRequired=admin
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0.22000
@@ -27,7 +27,7 @@ Source: "{#StageDir}\madobe.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#StageDir}\madobe.exe.config"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{userprograms}\Madobe"; Filename: "{app}\madobe.exe"; WorkingDir: "{%USERPROFILE}"
+Name: "{autoprograms}\Madobe"; Filename: "{app}\madobe.exe"; WorkingDir: "%USERPROFILE%"
 
 [Run]
-Filename: "{app}\madobe.exe"; WorkingDir: "{%USERPROFILE}"; Description: "{cm:LaunchProgram,Madobe}"; Flags: nowait postinstall skipifsilent
+Filename: "{autoprograms}\Madobe.lnk"; Description: "{cm:LaunchProgram,Madobe}"; Flags: shellexec postinstall skipifdoesntexist skipifsilent
