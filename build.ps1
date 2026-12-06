@@ -17,4 +17,7 @@ $options = @('/nologo', '/target:winexe', '/platform:x64', '/optimize+', '/unsaf
 & $compiler @options @sources
 if ($LASTEXITCODE -ne 0) { throw 'Compilation failed.' }
 Copy-Item -LiteralPath (Join-Path $root 'app.config') -Destination (Join-Path $out 'madobe.exe.config') -Force
+$fonts = Join-Path $out 'fonts'
+[IO.Directory]::CreateDirectory($fonts) | Out-Null
+Copy-Item -LiteralPath "$root\assets\fonts\MadobeIcons.otf","$root\assets\fonts\NOTICE.txt" -Destination $fonts -Force
 Write-Output (Join-Path $out 'madobe.exe')

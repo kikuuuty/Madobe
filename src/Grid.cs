@@ -25,7 +25,7 @@ namespace Madobe {
         List<string>[] asciiRuns = new List<string>[1];
         readonly StringBuilder runText = new StringBuilder();
         readonly Dictionary<int,Style> styles = new Dictionary<int,Style>();
-        readonly GridFont regularFont = new GridFont(), wideFont = new GridFont(), nerdFont = new GridFont();
+        readonly GridFontSet fonts = new GridFontSet();
         readonly HashSet<FontStyle> fixedPitchStyles = new HashSet<FontStyle>();
         readonly Dictionary<KeyValuePair<UnderlineStyle,Color>,TextureBrush> underlineBrushes =
             new Dictionary<KeyValuePair<UnderlineStyle,Color>,TextureBrush>();
@@ -79,11 +79,8 @@ namespace Madobe {
         public void MeasureGrid() {
             if (!IsHandleCreated) return;
             using (var g = CreateGraphics()) {
-                float points = regularFont.Points ?? 12;
-                regularFont.Rebuild(g.DpiY,points,"Consolas");
-                wideFont.Rebuild(g.DpiY,points);
-                nerdFont.Rebuild(g.DpiY,points);
-                var normal = regularFont.Faces[FontStyle.Regular];
+                fonts.Rebuild(g.DpiY);
+                var normal = fonts.Primary.Faces[FontStyle.Regular];
                 var size = TextRenderer.MeasureText(g,"M",normal,Size.Empty,TextFormatFlags.NoPadding);
                 cw = Math.Max(1,size.Width);
                 ch = Math.Max(1,size.Height + (int)Math.Round(lineSpace*g.DpiY/96));
@@ -92,7 +89,7 @@ namespace Madobe {
                 underlineY = Math.Max(0,Math.Min(ch-lineThickness,(ch+size.Height)/2-2*lineThickness));
                 ClearUnderlineBrushes();
                 fixedPitchStyles.Clear();
-                foreach (var pair in regularFont.Faces)
+                foreach (var pair in fonts.Primary.Faces)
                     if (FitsAsciiCells(g,pair.Value)) fixedPitchStyles.Add(pair.Key);
             }
             paintedRows.Clear();
@@ -159,8 +156,7 @@ namespace Madobe {
                         if (!mouseHide) ShowMousePointer();
                     }
                     if ((string)p[0] == "ambiwidth" || (string)p[0] == "emoji") RemeasurePreedit();
-                    if ((string)p[0] == "guifont" && regularFont.Configure((string)p[1])) MeasureGrid();
-                    if ((string)p[0] == "guifontwide" && wideFont.Configure((string)p[1])) MeasureGrid();
+                    if ((string)p[0] == "guifont" && fonts.Configure((string)p[1])) MeasureGrid();
                     if ((string)p[0] == "linespace" && I(p[1]) != lineSpace) {
                         lineSpace = Math.Max(-20,Math.Min(100,I(p[1])));
                         MeasureGrid();
@@ -289,16 +285,6 @@ namespace Madobe {
             paintedRows.Clear();
             Invalidate();
         }
-        public void SetNerdFont(string value) {
-            if (!nerdFont.Configure(value) || !IsHandleCreated) return;
-            using (var g = CreateGraphics()) nerdFont.Rebuild(g.DpiY,regularFont.Points ?? 12);
-            paintedRows.Clear();
-            Invalidate();
-        }
-        Font CellFont(FontStyle style,bool wide,string glyph = null) {
-            var textFont = wide && wideFont.Faces.Count != 0 ? wideFont : regularFont;
-            return (nerdFont.SuppliesIcon(style,glyph,textFont) ? nerdFont : textFont).Faces[style];
-        }
         const TextFormatFlags TextFlags = TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.PreserveGraphicsClipping;
         bool FitsAsciiCells(Graphics g,Font font) {
             // Only batch a run when GDI naturally advances by exactly one grid cell.
@@ -373,9 +359,9 @@ namespace Madobe {
                     g.FillRectangle(brush,rect.Left,rect.Top+underlineY-2*lineThickness,rect.Width,lineThickness);
             }
         }
-        void DrawCellText(Graphics g,string text,FontStyle style,bool wide,Rectangle rect,Color ink) {
-            if (!String.IsNullOrWhiteSpace(text))
-                TextRenderer.DrawText(g,text,CellFont(style,wide,text),rect,ink,TextFlags);
+        void DrawCellText(Graphics g,string text,FontStyle style,Rectangle rect,Color ink,bool asciiRun = false) {
+            if (String.IsNullOrWhiteSpace(text)) return;
+            TextRenderer.DrawText(g,text,fonts.FontFor(style,text,asciiRun),rect,ink,TextFlags);
         }
         void DrawBlockCursor(Graphics g,Rectangle runRect,LigatureFont.Run shaped,bool wide,Style style,Color fg,Color bg) {
             var caret = new Rectangle(col*cw,runRect.Top,wide ? 2*cw : cw,ch);
@@ -386,7 +372,7 @@ namespace Madobe {
             using (var b = new SolidBrush(fill)) g.FillRectangle(b,caret);
             // Clip the original glyphs so moving into a ligature only recolors one cell.
             if (shaped == null || !shaped.Draw(g,runRect,caret,ink))
-                DrawCellText(g,cells[row,col].Text,style == null ? FontStyle.Regular : style.FontStyle,wide,caret,ink);
+                DrawCellText(g,cells[row,col].Text,style == null ? FontStyle.Regular : style.FontStyle,caret,ink);
             if (style != null && (style.Underline != UnderlineStyle.None || style.Strikethrough))
                 DrawDecorations(g,caret,style,ink);
         }
@@ -413,7 +399,7 @@ namespace Madobe {
 
         protected override void OnPaint(PaintEventArgs e) {
             base.OnPaint(e);
-            if (regularFont.Faces.Count == 0) return;
+            if (fonts.Primary.Faces.Count == 0) return;
             var g = e.Graphics;
             var clip = Rectangle.Intersect(e.ClipRectangle,ClientRectangle);
             if (clip.Width <= 0 || clip.Height <= 0) return;
@@ -450,8 +436,9 @@ namespace Madobe {
                 // A moving thumb can invalidate just a few pixels at the right edge.
                 if (rect.Right <= clipLeft && c+span < width) { c += span; continue; }
                 if (cursorOnly && !(col >= c && col < c+span)) { c += span; continue; }
-                LigatureFont.Run shaped = !wide && span>1 && !String.IsNullOrWhiteSpace(displayed)
-                    ? regularFont.Ligatures(fontStyle).Shape(g,displayed,cw) : null;
+                bool asciiRun = !wide && span>1 && fonts.CanBatchAscii(fontStyle);
+                LigatureFont.Run shaped = asciiRun && !String.IsNullOrWhiteSpace(displayed)
+                    ? fonts.Primary.Ligatures(fontStyle).Shape(g,displayed,cw) : null;
                 if (cursorOnly) {
                     if (!wide || col==c) DrawBlockCursor(g,rect,shaped,wide,s,fg,bg);
                     return;
@@ -464,9 +451,9 @@ namespace Madobe {
                 if (!String.IsNullOrWhiteSpace(displayed)) {
                     if (shaped != null && !shaped.Draw(g,rect,rect,fg)) shaped = null;
                     if (shaped == null) {
-                        if (wide || span == 1 || fixedPitch) DrawCellText(g,displayed,fontStyle,wide,rect,fg);
+                        if (wide || span == 1 || (asciiRun && fixedPitch)) DrawCellText(g,displayed,fontStyle,rect,fg,asciiRun);
                         else for (int i=0; i<span; i++)
-                            DrawCellText(g,cells[r,c+i].Text,fontStyle,false,new Rectangle((c+i)*cw,rect.Top,cw,ch),fg);
+                            DrawCellText(g,cells[r,c+i].Text,fontStyle,new Rectangle((c+i)*cw,rect.Top,cw,ch),fg);
                     }
                 }
                 if (s != null && (s.Underline != UnderlineStyle.None || s.Strikethrough)) DrawDecorations(g,rect,s,fg);
@@ -621,9 +608,7 @@ namespace Madobe {
                 paintedRows.Dispose();
                 firstFrame.TrySetCanceled();
                 ClearUnderlineBrushes();
-                regularFont.Dispose();
-                wideFont.Dispose();
-                nerdFont.Dispose();
+                fonts.Dispose();
             }
             base.Dispose(disposing);
         }

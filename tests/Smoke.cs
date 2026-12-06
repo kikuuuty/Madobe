@@ -53,7 +53,7 @@ namespace Madobe {
         }
 
         static void Candidates() {
-            string[] words = {"へんかん","変換","返還","偏官","変換する","変換器","変換表"};
+            string[] words = {"へんかん","変換","返還","ABC偏官","変換する","変換器","変換表"};
             byte[] data = CandidateData(words,4,3,3);
             var page = CandidatePage.Decode(data,data.Length,10);
             Check(page.Start == 3 && page.Selected == 4 && page.Items[1] == "変換する","decode Japanese candidate page and selected entry");
@@ -63,8 +63,11 @@ namespace Madobe {
             Check(page.Bounds(size,new Point(8,0),20,22,120).Top == 20,"place candidate list below the first line");
             using (var bitmap = new Bitmap(size.Width,size.Height))
             using (var g = Graphics.FromImage(bitmap))
-            using (var font = new Font("Yu Gothic UI",10)) {
-                page.Draw(g,bounds,font,22,5);
+            using (var fonts = new GridFontSet()) {
+                fonts.Configure("Consolas:h10,Yu Gothic UI");
+                fonts.Rebuild(g.DpiY);
+                page.Layout(fonts,5);
+                page.Draw(g,bounds,22,5);
                 bool glyph = false;
                 for (int y=bounds.Top+23; y<bounds.Top+45; y++)
                     for (int x=bounds.Left+6; x<bounds.Right-1; x++)
@@ -352,65 +355,60 @@ namespace Madobe {
             return true;
         }
 
-        static void WideFont(Nvim n,EditorGrid grid,ConcurrentQueue<object[]> batches) {
+        static void FontFallback(Nvim n,EditorGrid grid,ConcurrentQueue<object[]> batches) {
             Eval(n,@"vim.cmd('enew!')
-                vim.cmd('set guifont=Consolas:h16 showtabline=0 laststatus=0')
+                vim.cmd('set guifont=Consolas:h16,Missing_Madobe_Test_Font,Yu_Gothic:h9,MS_Gothic:h9 showtabline=0 laststatus=0')
                 vim.fn.setcellwidths({{0xe9, 0xe9, 2}})
                 local text = 'AB日本éCDｶﾅ'
                 vim.api.nvim_buf_set_lines(0, 0, -1, false, {text, text, 'xx'})
-                vim.api.nvim_set_hl(0, 'WideEmphasis', {bold=true, italic=true})
-                vim.api.nvim_buf_set_extmark(0, vim.api.nvim_create_namespace('wide'), 1, 0,
-                    {end_col=#text, hl_group='WideEmphasis'})
+                vim.api.nvim_set_hl(0, 'FallbackEmphasis', {bold=true, italic=true})
+                vim.api.nvim_buf_set_extmark(0, vim.api.nvim_create_namespace('fallback'), 1, 0,
+                    {end_col=#text, hl_group='FallbackEmphasis'})
                 vim.api.nvim_win_set_cursor(0, {3,1})");
             ApplyRedraw(n,grid,batches);
             int ch;
             int cw = ImePoint(grid,0,out ch).X;
-            var textArea = new Rectangle(0,0,12*cw,2*ch);
-            using (var startup = Snapshot(grid)) {
-                Rpc(n,"nvim_command","set guifontwide=");
+            using (var fallback = Snapshot(grid)) {
+                Rpc(n,"nvim_command","set guifont=Consolas:h16");
                 ApplyRedraw(n,grid,batches);
                 using (var regular = Snapshot(grid)) {
                     for (int row=0; row<2; row++) {
                         int y = row*ch;
-                        Check(SamePixels(startup,regular,new Rectangle(0,y,2*cw,ch)) &&
-                            !SamePixels(startup,regular,new Rectangle(2*cw,y,4*cw,ch)) &&
-                            SamePixels(startup,regular,new Rectangle(8*cw,y,4*cw,ch)),
-                            "change only two-cell glyphs with the startup wide font (row "+row+")");
+                        Check(SamePixels(fallback,regular,new Rectangle(0,y,2*cw,ch)) &&
+                            !SamePixels(fallback,regular,new Rectangle(2*cw,y,4*cw,ch)) &&
+                            SamePixels(fallback,regular,new Rectangle(6*cw,y,4*cw,ch)) &&
+                            !SamePixels(fallback,regular,new Rectangle(10*cw,y,2*cw,ch)),
+                            "use coverage instead of cell width for the fallback font (row "+row+")");
                     }
-                    Rpc(n,"nvim_command","set guifontwide=Yu_Gothic:h9,Segoe_UI:h9");
-                    ApplyRedraw(n,grid,batches);
-                    using (var direct = Snapshot(grid))
-                        Check(SamePixels(startup,direct,textArea),"skip unavailable font families in order");
-                    Rpc(n,"nvim_command","set guifontwide=Courier_New:h9");
-                    ApplyRedraw(n,grid,batches);
-                    using (var alternate = Snapshot(grid))
-                        Check(!SamePixels(startup,alternate,new Rectangle(6*cw,0,2*cw,ch)),
-                            "change typeface at the same point size for a custom two-cell character");
-                    Rpc(n,"nvim_command","set guifontwide=Missing_Madobe_Test_Font");
-                    ApplyRedraw(n,grid,batches);
-                    using (var fallback = Snapshot(grid))
-                        Check(SamePixels(regular,fallback,textArea),"fall back to guifont when no wide family is installed");
                 }
+                Rpc(n,"nvim_command","set guifont=Consolas:h16,Courier_New:h9,Yu_Gothic:h9,MS_Gothic:h9");
+                ApplyRedraw(n,grid,batches);
+                using (var next = Snapshot(grid))
+                    Check(SamePixels(fallback,next,new Rectangle(0,0,12*cw,2*ch)),"skip families without the glyph");
+                Rpc(n,"nvim_command","set guifont=Consolas:h16,MS_Gothic:h9,Yu_Gothic:h9");
+                ApplyRedraw(n,grid,batches);
+                using (var next = Snapshot(grid))
+                    Check(!SamePixels(fallback,next,new Rectangle(2*cw,0,4*cw,2*ch)),"select the first of two fonts with the glyph");
             }
-            Rpc(n,"nvim_command","set guifontwide=Yu_Gothic,Segoe_UI guifont=Consolas:h14");
+            Rpc(n,"nvim_command","set guifont=Consolas:h14,Yu_Gothic,MS_Gothic");
             ApplyRedraw(n,grid,batches);
             cw = ImePoint(grid,0,out ch).X;
             using (var inherited = Snapshot(grid)) {
-                Rpc(n,"nvim_command","set guifontwide=Yu_Gothic:h14,Segoe_UI:h14");
+                Rpc(n,"nvim_command","set guifont=Consolas:h14,Yu_Gothic:h14,MS_Gothic:h14");
                 ApplyRedraw(n,grid,batches);
                 using (var sized = Snapshot(grid))
-                    Check(SamePixels(inherited,sized,new Rectangle(0,0,12*cw,2*ch)),"inherit updated guifont size when guifontwide omits :h");
+                    Check(SamePixels(inherited,sized,new Rectangle(0,0,12*cw,2*ch)),"inherit the primary size when a fallback omits :h");
             }
             Eval(n,"vim.fn.setcellwidths({})");
         }
 
-        static Bitmap FontReference(string text,FontFamily family,float pixels,int cw,int ch) {
-            var reference = new Bitmap(text.Length*2*cw,ch);
+        static Bitmap FontReference(string text,FontFamily family,float pixels,int glyphWidth,int ch) {
+            var reference = new Bitmap(text.Length*glyphWidth,ch);
             using (var panel = new Panel { Size = reference.Size, BackColor = Color.White })
             using (var font = new Font(family,pixels,FontStyle.Regular,GraphicsUnit.Pixel)) {
                 panel.Paint += (sender,e) => {
                     for (int i=0; i<text.Length; i++) {
-                        var box = new Rectangle(i*2*cw,0,2*cw,ch);
+                        var box = new Rectangle(i*glyphWidth,0,glyphWidth,ch);
                         TextRenderer.DrawText(e.Graphics,text[i].ToString(),font,box,Color.Black,TextFormatFlags.NoPadding |
                             TextFormatFlags.NoPrefix | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
                     }
@@ -438,11 +436,11 @@ namespace Madobe {
                     return;
                 }
                 foreach (string name in new[]{"BIZ UDGothic","BIZ UDゴシック","BIZ UDMincho Medium","BIZ UDMincho","BIZ UD明朝"}) {
-                    Rpc(n,"nvim_set_option_value","guifontwide",name,new Dictionary<string,object>());
+                    Rpc(n,"nvim_set_option_value","guifont","Consolas:h12,"+name,new Dictionary<string,object>());
                     ApplyRedraw(n,grid,batches);
                     // A separately installed edition may expose the unsuffixed family directly.
                     using (var exact = WindowsFamily(name))
-                    using (var expected = FontReference(sample,exact ?? minchoFamily,12*screen.DpiY/72,cw,ch))
+                    using (var expected = FontReference(sample,exact ?? minchoFamily,12*screen.DpiY/72,2*cw,ch))
                     using (var actual = Snapshot(grid)) {
                         Check(SamePixels(actual,expected,new Rectangle(Point.Empty,expected.Size)),
                             "match the Windows reference glyphs for "+name);
@@ -463,31 +461,39 @@ namespace Madobe {
             }) {
                 using (var legacy = WindowsFamily(names[1]))
                 using (var direct = WindowsFamily(names[0]))
-                using (var font = new GridFont()) {
+                using (var font = new GridFontSet()) {
                     if (legacy == null) continue;
                     font.Configure(names[0]+":h13,Consolas:h10");
-                    font.Rebuild(96,12);
-                    Check(font.Faces[FontStyle.Regular].Name == (direct ?? legacy).Name && font.Points == 13,
+                    font.Rebuild(96);
+                    Check(font.Primary.Faces[FontStyle.Regular].Name == (direct ?? legacy).Name && font.Primary.Points == 13,
                         "resolve the installed family "+names[0]+" before the next candidate");
                 }
             }
-            using (var font = new GridFont()) {
+            using (var font = new GridFontSet()) {
                 using (var installed = WindowsFamily("MingLiU_HKSCS-ExtB")) {
                     if (installed != null) {
                         font.Configure("MingLiU_HKSCS-ExtB:h15,Consolas:h10");
-                        font.Rebuild(96,12);
-                        Check(font.Faces[FontStyle.Regular].Name == installed.Name && font.Points == 15,
+                        font.Rebuild(96);
+                        Check(font.Primary.Faces[FontStyle.Regular].Name == installed.Name && font.Primary.Points == 15,
                             "preserve a literal underscore in an installed family name");
                     }
                 }
                 font.Configure("Segoe_UI:h14,Consolas:h10");
-                font.Rebuild(96,12);
-                Check(font.Faces[FontStyle.Regular].Name == "Segoe UI" && font.Points == 14,
+                font.Rebuild(96);
+                Check(font.Primary.Faces[FontStyle.Regular].Name == "Segoe UI" && font.Primary.Points == 14,
                     "accept underscores for spaces when no literal family matches");
                 font.Configure("Segoe UI Nonexistent Style:h15,Consolas:h11");
-                font.Rebuild(96,12);
-                Check(font.Faces[FontStyle.Regular].Name == "Consolas" && font.Points == 11,
+                font.Rebuild(96);
+                Check(font.Primary.Faces[FontStyle.Regular].Name == "Consolas" && font.Primary.Points == 11,
                     "skip a missing name that starts with a real family name");
+                font.Configure(@"Missing\, Consolas:h11,Segoe_UI:h14");
+                font.Rebuild(96);
+                Check(font.Primary.Faces[FontStyle.Regular].Name == "Segoe UI" && font.Primary.Points == 14,
+                    "treat an escaped comma as part of one font name");
+                font.Configure("Missing Madobe Test Font:h20");
+                font.Rebuild(96);
+                Check(font.Primary.Faces[FontStyle.Regular].Name == "Consolas" && !font.Primary.Points.HasValue,
+                    "use default family and size if all candidates are missing");
             }
         }
 
@@ -826,8 +832,7 @@ namespace Madobe {
                 "vim.api.nvim_set_hl(0, 'Normal', {bg='#253142'})\n");
             File.WriteAllText(Path.Combine(config,"init.lua"),
                 "if vim.g.madobe then require('config.madobe_config') end\n" +
-                "vim.o.laststatus=3\nvim.o.showtabline=2\nvim.o.guifont='Consolas:h14'\nvim.o.title=true\n" +
-                "vim.o.guifontwide='Missing Madobe Test Font:h16,Yu Gothic:h9,Segoe UI:h9'\n" +
+                "vim.o.laststatus=3\nvim.o.showtabline=2\nvim.o.guifont='Consolas:h14,Missing Madobe Test Font:h16,Yu Gothic:h9,Segoe UI:h9'\nvim.o.title=true\n" +
                 "vim.g.madobe_ime_cursor_colors={halfwidth='#0080FF',fullwidth='#FF8040'}\n",new UTF8Encoding(false));
             string path = Path.Combine(dir,"日本語 space [a] %.txt");
             string second = Path.Combine(dir,"次 #2.txt");
@@ -895,12 +900,11 @@ namespace Madobe {
                 CompletionAndIme(n,grid);
                 n.Input("<Esc>");
                 Until(() => (string)Eval(n,"return vim.fn.mode()") == "n","prepare preedit comparisons");
-                WideFont(n,grid,batches);
+                FontFallback(n,grid,batches);
                 BizFonts(n,grid,batches);
-                grid.SetNerdFont("FiraMono Nerd Font Mono:h11,Segoe MDL2 Assets:h11");
                 PreeditSpacing(n,grid,batches,"guifont=Consolas:h12 ambiwidth=single");
-                PreeditSpacing(n,grid,batches,"guifont=Consolas:h17 guifontwide=Yu_Gothic,Segoe_UI ambiwidth=double");
-                PreeditSpacing(n,grid,batches,"guifont=Segoe_UI:h14 guifontwide= ambiwidth=single noemoji");
+                PreeditSpacing(n,grid,batches,"guifont=Consolas:h17,Yu_Gothic,Segoe_UI ambiwidth=double");
+                PreeditSpacing(n,grid,batches,"guifont=Segoe_UI:h14 ambiwidth=single noemoji");
                 DelayedPreedit(n,grid,batches);
                 if (!String.IsNullOrEmpty(Environment.GetEnvironmentVariable("MADOBE_TEST_BLINK"))) BlinkCompletion(n,grid);
                 Decorations(n,grid,batches);
@@ -1338,8 +1342,7 @@ namespace Madobe {
                     {"special",0xff9900},{"undercurl",true}};
                 foreach (var view in new[]{grid,reference}) {
                     view.CreateControl();
-                    GridEvent(view,"option_set","guifont","Consolas:h12");
-                    GridEvent(view,"option_set","guifontwide","Yu Gothic:h12");
+                    GridEvent(view,"option_set","guifont","Consolas:h12,Yu Gothic");
                     GridEvent(view,"hl_attr_define",1,style);
                     GridEvent(view,"grid_resize",1,8,view == grid ? 4 : 1);
                     view.Size = new Size(8*view.CellSize.Width+3,(view == grid ? 4 : 1)*view.CellSize.Height);
@@ -1479,56 +1482,69 @@ namespace Madobe {
             }
         }
 
-        static void NerdFont(string dir) {
-            using (var icons = new GridFont())
-            using (var normal = new GridFont()) {
-                normal.Configure("Consolas");
-                normal.Rebuild(96,12);
-                System.Windows.Media.GlyphTypeface textFace;
-                new System.Windows.Media.Typeface("#Consolas").TryGetGlyphTypeface(out textFace);
-                foreach (string name in new[]{"Segoe MDL2 Assets","FiraMono Nerd Font Mono"}) {
-                    icons.Configure(name);
-                    icons.Rebuild(96,12);
-                    if (icons.Faces.Count == 0) continue;
-                    System.Windows.Media.GlyphTypeface face;
-                    new System.Windows.Media.Typeface("#"+name).TryGetGlyphTypeface(out face);
-                    foreach (int code in new[]{0xe100,0xe700,0xe958,0xec84,0xf0001,0x23fb,0x2665}) {
-                        string glyph = Char.ConvertFromUtf32(code);
-                        bool privateUse = System.Globalization.CharUnicodeInfo.GetUnicodeCategory(glyph,0) ==
-                            System.Globalization.UnicodeCategory.PrivateUse;
-                        bool expected = face.CharacterToGlyphMap.ContainsKey(code) && (privateUse || !textFace.CharacterToGlyphMap.ContainsKey(code));
-                        Check(icons.SuppliesIcon(FontStyle.Regular,glyph,normal) == expected,
-                            "follow installed glyph coverage for "+name+" U+"+code.ToString("X"));
-                    }
-                    foreach (string glyph in new[]{"A","あ","𠮷","─","⚡\ufe0f"})
-                        Check(!icons.SuppliesIcon(FontStyle.Regular,glyph,normal),"keep text and presentation sequences intact: "+glyph);
-                }
+        static void IconFallback(string dir) {
+            using (var fonts = new GridFontSet()) {
+                fonts.Configure("Consolas:h16,Yu Gothic,Segoe MDL2 Assets:h9");
+                fonts.Rebuild(96);
+                Check(fonts.FontFor(FontStyle.Regular,"\ue700").Name == "Segoe MDL2 Assets",
+                    "use the installed font that provides the private-use character");
+                Check(fonts.FontFor(FontStyle.Regular,"\uf07b").Name == fonts.FontFor(FontStyle.Regular,"\U000f0238").Name &&
+                    fonts.FontFor(FontStyle.Regular,"\uf07b").Name != fonts.Primary.Faces[FontStyle.Regular].Name,
+                    "use the bundled icons in both private-use planes");
+                Check(fonts.FontFor(FontStyle.Regular,"\uf300").Name == fonts.Primary.Faces[FontStyle.Regular].Name,
+                    "exclude Font Logos from the bundled font");
+                using (var japanese = WindowsFamily("Yu Gothic"))
+                    Check(japanese != null && fonts.FontFor(FontStyle.Regular,"か\u3099").Name == japanese.Name,
+                        "select one fallback for a base character and combining mark");
             }
 
-            string config = Path.Combine(dir,"nerd-font.lua");
-            File.WriteAllText(config,"vim.o.guifont='Consolas:h16'\nvim.o.guifontwide='Yu Gothic:h16,Segoe UI:h16'\n" +
-                "vim.g.madobe_nerd_font='Missing Madobe Font,FiraMono Nerd Font Mono:h9,Segoe MDL2 Assets:h9'\n");
-            using (var frame = new EditorWindow(new[]{"-u",config},Path.Combine(dir,"nerd-font-state.txt"))) {
+            string config = Path.Combine(dir,"icon-fallback.lua");
+            File.WriteAllText(config,"vim.o.guifont='Consolas:h16,Yu Gothic,Segoe MDL2 Assets:h9'\n");
+            using (var frame = new EditorWindow(new[]{"-u",config},Path.Combine(dir,"icon-fallback-state.txt"))) {
                 var grid = ShowTestWindow(frame);
                 using (var startup = FontSnapshot(grid,@"vim.cmd('set laststatus=0 showtabline=0')
-                    vim.fn.setcellwidths({{0xe700,0xe700,1},{0xf109,0xf109,2}})
-                    local text = 'AB日'..vim.fn.nr2char(0xe700)..vim.fn.nr2char(0xf109)..'Z'
+                    vim.fn.setcellwidths({{0xe700,0xe700,1},{0xf0238,0xf0238,2}})
+                    local text = 'AB日'..vim.fn.nr2char(0xe700)..vim.fn.nr2char(0xf0238)..'Z'
                     vim.api.nvim_buf_set_lines(0,0,-1,false,{text,'xx'})
                     vim.api.nvim_win_set_cursor(0,{2,1})"))
-                using (var unset = FontSnapshot(grid,"vim.g.madobe_nerd_font=nil")) {
+                using (var normal = FontSnapshot(grid,"vim.o.guifont='Consolas:h16,Yu Gothic'")) {
                     int ch;
                     int cw = ImePoint(grid,0,out ch).X;
-                    Check(cw > 0 && SamePixels(startup,unset,new Rectangle(0,0,4*cw,ch)) &&
-                        SamePixels(startup,unset,new Rectangle(7*cw,0,cw,ch)),
-                        "preserve ASCII and Japanese glyphs and spacing around Nerd Fonts icons");
-                    Check(!SamePixels(startup,unset,new Rectangle(4*cw,0,cw,ch)) &&
-                        !SamePixels(startup,unset,new Rectangle(5*cw,0,2*cw,ch)),
-                        "use the configured icon font for both single-cell and double-cell icons");
-                    var row = new Rectangle(0,0,8*cw,ch);
-                    using (var restored = FontSnapshot(grid,"vim.g.madobe_nerd_font='FiraMono Nerd Font Mono:h9,Segoe MDL2 Assets:h9'"))
-                        Check(SamePixels(startup,restored,row),"apply a live icon font change and skip unavailable families");
-                    using (var missing = FontSnapshot(grid,"vim.g.madobe_nerd_font='Missing Madobe Font'"))
-                        Check(SamePixels(unset,missing,row),"restore normal and wide fonts for an unavailable icon font");
+                    Check(cw > 0 && SamePixels(startup,normal,new Rectangle(0,0,4*cw,ch)) &&
+                        SamePixels(startup,normal,new Rectangle(5*cw,0,3*cw,ch)),
+                        "preserve text and bundled icon positions when changing guifont");
+                    Check(!SamePixels(startup,normal,new Rectangle(4*cw,0,cw,ch)),
+                        "refresh an already drawn icon after changing the installed fallback");
+                    using (var restored = FontSnapshot(grid,"vim.o.guifont='Consolas:h16,Yu Gothic,Missing Madobe Font,Segoe MDL2 Assets:h9'"))
+                        Check(SamePixels(startup,restored,new Rectangle(0,0,8*cw,ch)),"restore the installed icon fallback");
+
+                    using (var bundled = FontSnapshot(grid,@"vim.o.guifont='Consolas:h16,Yu Gothic'
+                        vim.fn.setcellwidths({{0xe010,0xe010,1},{0xe011,0xe011,2},{0xf0238,0xf0238,2}})
+                        local icon = vim.fn.nr2char
+                        vim.api.nvim_buf_set_lines(0,0,1,false,{'AB日'..icon(0xf07b)..icon(0xf0238)..'Z'})"))
+                    using (var missing = FontSnapshot(grid,@"local icon = vim.fn.nr2char
+                        vim.api.nvim_buf_set_lines(0,0,1,false,{'AB日'..icon(0xe010)..icon(0xe011)..'Z'})"))
+                    using (var blank = FontSnapshot(grid,"vim.api.nvim_buf_set_lines(0,0,1,false,{'AB日   Z'})")) {
+                        foreach (var area in new[]{new Rectangle(4*cw,0,cw,ch),new Rectangle(5*cw,0,2*cw,ch)})
+                            Check(!SamePixels(bundled,missing,area) && !SamePixels(bundled,blank,area),
+                                "draw bundled icons with their Neovim cell widths");
+                        Check(SamePixels(bundled,blank,new Rectangle(0,0,4*cw,ch)) &&
+                            SamePixels(bundled,blank,new Rectangle(7*cw,0,cw,ch)),
+                            "preserve text and cell widths around bundled icons");
+                    }
+
+                    const string sample = "\ue0b0\ue725";
+                    using (var actual = FontSnapshot(grid,@"vim.fn.setcellwidths({{0xe0b0,0xe0b0,1},{0xe725,0xe725,1}})
+                        vim.api.nvim_set_hl(0,'Normal',{fg='#000000',bg='#ffffff'})
+                        vim.api.nvim_buf_set_lines(0,0,1,false,{'" + sample + "'})"))
+                    using (var fonts = new System.Drawing.Text.PrivateFontCollection())
+                    using (var screen = grid.CreateGraphics()) {
+                        fonts.AddFontFile(Path.Combine(dir,"fonts","MadobeIcons.otf"));
+                        using (var family = fonts.Families.Single())
+                        using (var expected = FontReference(sample,family,16*screen.DpiY/72,cw,ch))
+                            Check(SamePixels(actual,expected,new Rectangle(Point.Empty,expected.Size)),
+                                "match GDI reference pixels for bundled icons");
+                    }
                 }
                 grid.Engine.Notify("nvim_command","qa!");
                 PumpUntil(() => frame.IsDisposed,"close the icon font test window");
@@ -2003,7 +2019,7 @@ namespace Madobe {
             using (var dispatch = new Control()) {
                 dispatch.CreateControl();
                 dispatch.BeginInvoke((Action)(() => {
-                    try { StartupErrors(args[0]); StartupPresentation(args[0]); Scrollbars(args[0]); CachedRowScrolling(); JapaneseRowPixels(); PresentationDamage(); ProgrammingLigatures(args[0]); AttachToServer(args[0]); FontFamilyNames(); Candidates(); Editor(args[0]); NerdFont(args[0]); StartupArguments(args[0]); DropAndPlacement(args[0]); }
+                    try { StartupErrors(args[0]); StartupPresentation(args[0]); Scrollbars(args[0]); CachedRowScrolling(); JapaneseRowPixels(); PresentationDamage(); ProgrammingLigatures(args[0]); AttachToServer(args[0]); FontFamilyNames(); Candidates(); Editor(args[0]); IconFallback(args[0]); StartupArguments(args[0]); DropAndPlacement(args[0]); }
                     catch (Exception ex) { Console.Error.WriteLine(ex); exitCode = 1; }
                     finally { Application.ExitThread(); }
                 }));

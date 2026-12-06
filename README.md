@@ -14,7 +14,7 @@ Madobe が `nvim.exe` を見つけられない場合は、PowerShell で `where.
 
 ## コマンドラインからの起動
 
-以下はソースからビルドした場合の例です。既定の場所にインストールした場合は `.\bin\madobe.exe` の代わりに `& "$env:ProgramFiles\Madobe\madobe.exe"` を使えます。手動で配置するときは `madobe.exe.config` を実行ファイルの隣に置いてください。
+以下はソースからビルドした場合の例です。既定の場所にインストールした場合は `.\bin\madobe.exe` の代わりに `& "$env:ProgramFiles\Madobe\madobe.exe"` を使えます。手動で配置するときは `madobe.exe.config` と `fonts` フォルダーを実行ファイルの隣に置いてください。
 
 ```powershell
 .\bin\madobe.exe
@@ -105,21 +105,17 @@ vim.g.madobe_title_background_color = "auto"
 `init.lua` でフォント名、ポイントサイズ、追加の行間を指定できます。フォントの既定値は Consolas 12 ポイントです。タブライン、ステータスライン、カーソル形状、マウスは Neovim 側で設定します。
 
 ```lua
-vim.opt.guifont = "Consolas:h13"
-vim.opt.guifontwide = "Yu Gothic" -- 全角文字に游ゴシックを使う
-vim.g.madobe_nerd_font = "FiraMono Nerd Font Mono" -- アイコンに使う
+vim.opt.guifont = "Consolas:h13,Yu Gothic"
 vim.opt.linespace = 2
 ```
 
 Fira Code や Cascadia Code などの合字対応フォントがインストールされていれば、`vim.opt.guifont = "Fira Code:h13"` のように指定すると、同じハイライト内の `=>` や `!=` がフォントの合字で表示されます。カーソル移動・選択・削除は元の文字単位です。合字は既定で有効です。起動中に `:lua vim.g.madobe_ligatures = false` で無効にでき、`true` で再び有効になります。
 
-`guifontwide` は漢字・かななど、Neovim が2セル幅で表示する文字のフォントです。サイズを省略すると `guifont` に追従します。`"Yu Gothic:h12,MS Gothic:h12"` のように候補を並べると、インストール済みの先頭のフォントを使います。空にするか候補がすべて未インストールの場合は `guifont` に戻ります。
+Madobe は `guifont` の候補を左から調べ、必要な字形を持つ最初のフォントを使います。インストール済みの先頭のフォントでセルの大きさを決めます。2番目以降の候補で `:h` を省略すると、そのサイズを使います。候補が空か、すべて未インストールの場合は Consolas 12 ポイントを使います。各文字が占めるセル数は Neovim の指定に従います。
 
-起動中は `:set guifontwide=Yu_Gothic:h13` で切り替えられます。フォント名は Windows の登録名を優先し、その名前が見つからないときに `_` を空白として検索します。IME の未確定文字と Madobe が描画する変換候補一覧にも反映されます。
+起動中は `:set guifont=Consolas:h13,Yu_Gothic` で切り替えられます。フォント名は Windows の登録名を優先し、その名前が見つからないときに `_` を空白として検索します。IME の未確定文字と Madobe が描画する変換候補一覧にも反映されます。
 
-`madobe_nerd_font` にはインストール済みのアイコンフォントを指定します。ファイルアイコンや Powerline の区切りなど、Unicode の私用領域の文字は、指定したフォントに字形があるときにそのフォントで描画します。通常の Unicode 記号は `guifont`・`guifontwide` を優先し、字形が不足するときにアイコンフォントを使います。結合文字や絵文字のシーケンスはまとめて本文フォントで描画します。いずれもセル幅は Neovim の指定に従います。
-
-`:h13` のようにサイズを指定でき、省略すると `guifont` のサイズに追従します。複数候補は `"Symbols Nerd Font Mono,FiraMono Nerd Font Mono"` のように指定できます。起動中の変更も即時に反映され、`nil`、空文字列、または候補がすべて未インストールの場合はセル幅に応じて `guifont`・`guifontwide` に戻ります。
+ファイルアイコンや Powerline の区切りなど、Unicode の私用領域の文字は、`guifont` の候補に字形がないときに同梱の FiraMono Nerd Font Mono Regular の字形で補います。そこまでで字形が見つからない文字には、Windows のフォールバックが適用されます。[同梱フォントの出典とライセンス](assets/fonts/NOTICE.txt)
 
 配色やプラグインが指定した波線（`undercurl`）、二重下線（`underdouble`）、点線の下線（`underdotted`）、破線の下線（`underdashed`）、取り消し線（`strikethrough`）を表示します。線の色はハイライトの `sp`（`:highlight` では `guisp`）で指定でき、省略すると文字色を使います。
 

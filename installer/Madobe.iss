@@ -25,6 +25,11 @@ Name: "japanese"; MessagesFile: "compiler:Languages\Japanese.isl"
 [Files]
 Source: "{#StageDir}\madobe.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#StageDir}\madobe.exe.config"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#StageDir}\fonts\MadobeIcons.otf"; DestDir: "{app}\fonts"; Flags: ignoreversion
+Source: "{#StageDir}\fonts\NOTICE.txt"; DestDir: "{app}\fonts"; Flags: ignoreversion
+
+[InstallDelete]
+Type: files; Name: "{app}\fonts\MadobeIcons.ttf"
 
 [Icons]
 Name: "{autoprograms}\Madobe"; Filename: "{app}\madobe.exe"; WorkingDir: "%USERPROFILE%"

@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Generic;
 using System.Drawing;
+using System.Globalization;
 using System.Text;
 using System.Windows.Forms;
 
@@ -8,6 +10,13 @@ namespace Madobe {
     internal sealed class CandidatePage {
         public readonly string[] Items;
         public readonly int Start, Selected;
+        const TextFormatFlags TextFlags = TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding;
+        struct TextRun {
+            public string Text;
+            public Font Font;
+            public int Width;
+        }
+        TextRun[][] itemRuns;
 
         CandidatePage(string[] items,int start,int selected) {
             Items = items;
@@ -56,16 +65,37 @@ namespace Madobe {
             return new Rectangle(x,y,width,height);
         }
 
-        public int MeasureWidth(Font font,int padding) {
+        public int Layout(GridFontSet fonts,int padding) {
+            itemRuns = new TextRun[Items.Length][];
             int width = 0;
-            foreach (string item in Items) {
-                var size = TextRenderer.MeasureText(item,font,Size.Empty,TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
-                width = Math.Max(width,size.Width);
+            for (int i=0; i<Items.Length; i++) {
+                string item = Items[i];
+                var runs = new List<TextRun>();
+                var elements = StringInfo.GetTextElementEnumerator(item);
+                Font font = null;
+                int start = 0, advance = 0;
+                while (elements.MoveNext()) {
+                    var next = fonts.FontFor(FontStyle.Regular,elements.GetTextElement());
+                    if (next == font) continue;
+                    int index = elements.ElementIndex;
+                    if (font != null) advance += AddRun(runs,item.Substring(start,index-start),font);
+                    font = next;
+                    start = index;
+                }
+                if (font != null) advance += AddRun(runs,item.Substring(start),font);
+                itemRuns[i] = runs.ToArray();
+                width = Math.Max(width,advance);
             }
             return width + 2*padding + 2;
         }
 
-        public void Draw(Graphics g,Rectangle bounds,Font font,int rowHeight,int padding) {
+        static int AddRun(List<TextRun> runs,string text,Font font) {
+            int width = TextRenderer.MeasureText(text,font,Size.Empty,TextFlags).Width;
+            runs.Add(new TextRun { Text = text, Font = font, Width = width });
+            return width;
+        }
+
+        public void Draw(Graphics g,Rectangle bounds,int rowHeight,int padding) {
             if (bounds.IsEmpty || bounds.Width < 2 || bounds.Height < 2) return;
             g.FillRectangle(SystemBrushes.Window,bounds);
             for (int i=0; i<Items.Length; i++) {
@@ -73,10 +103,14 @@ namespace Madobe {
                 bool active = Start+i == Selected;
                 if (active) g.FillRectangle(SystemBrushes.Highlight,row);
                 row.Inflate(-padding,0);
-                if (row.Width > 0) TextRenderer.DrawText(g,Items[i],font,row,
-                    active ? SystemColors.HighlightText : SystemColors.WindowText,
-                    TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix |
-                    TextFormatFlags.NoPadding | TextFormatFlags.EndEllipsis | TextFormatFlags.PreserveGraphicsClipping);
+                var ink = active ? SystemColors.HighlightText : SystemColors.WindowText;
+                foreach (var run in itemRuns[i]) {
+                    if (row.Width <= 0) break;
+                    TextRenderer.DrawText(g,run.Text,run.Font,row,ink,TextFlags | TextFormatFlags.VerticalCenter |
+                        TextFormatFlags.EndEllipsis | TextFormatFlags.PreserveGraphicsClipping);
+                    row.X += run.Width;
+                    row.Width -= run.Width;
+                }
             }
             g.DrawRectangle(SystemPens.WindowFrame,bounds.X,bounds.Y,bounds.Width-1,bounds.Height-1);
         }

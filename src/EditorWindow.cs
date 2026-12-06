@@ -114,8 +114,6 @@ namespace Madobe {
                 Post(() => grid.SetCursorColors(args[0],args[1]));
             else if (name == "madobe_title_background_color" && args.Length == 1)
                 Post(() => SetTitleBackground(args[0]));
-            else if (name == "madobe_nerd_font" && args.Length == 1 && args[0] is string)
-                Post(() => grid.SetNerdFont((string)args[0]));
             else if (name == "madobe_ligatures" && args.Length == 1 && args[0] is bool)
                 Post(() => grid.SetLigatures((bool)args[0]));
             else if (name == "madobe_vertical_scrollbar" && args.Length == 1)

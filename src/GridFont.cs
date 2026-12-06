@@ -1,9 +1,12 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Drawing.Text;
 using System.Globalization;
+using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Text;
 using Media = System.Windows.Media;
 
 // WinForms owns the process DPI policy. Font lookup must not change it.
@@ -14,8 +17,15 @@ namespace Madobe {
         public readonly Dictionary<FontStyle,Font> Faces = new Dictionary<FontStyle,Font>();
         readonly Dictionary<FontStyle,Media.GlyphTypeface> glyphFaces = new Dictionary<FontStyle,Media.GlyphTypeface>();
         readonly Dictionary<FontStyle,LigatureFont> ligatureFonts = new Dictionary<FontStyle,LigatureFont>();
+        readonly string fontFile;
+        PrivateFontCollection privateFonts;
+        FontFamily privateFamily;
+        Media.GlyphTypeface privateFace;
+        IntPtr privateGdiFont;
         string family;
         public float? Points { get; private set; }
+
+        public GridFont(string fontFile = null) { this.fontFile = fontFile; }
 
         static string InstalledFamily(string name) {
             try { using (var installed = new FontFamily(name)) return installed.Name; }
@@ -38,43 +48,91 @@ namespace Madobe {
             return null;
         }
 
-        public bool Configure(string value) {
-            string name = null;
-            float? points = null;
-            foreach (string choice in value.Split(',')) {
+        static IEnumerable<string> FontChoices(string value) {
+            var choice = new StringBuilder();
+            for (int i=0; i<value.Length; i++) {
+                char c = value[i];
+                if (c == ',') {
+                    yield return choice.ToString();
+                    choice.Clear();
+                } else {
+                    if (c == '\\' && i+1<value.Length && (value[i+1] == ',' || value[i+1] == ' ' || value[i+1] == '\\'))
+                        c = value[++i];
+                    choice.Append(c);
+                }
+            }
+            yield return choice.ToString();
+        }
+
+        public static IEnumerable<GridFont> Parse(string value) {
+            foreach (string choice in FontChoices(value)) {
                 var parts = choice.Split(':');
-                string candidate = parts[0].Replace("\\ "," ").Trim();
+                string candidate = parts[0].Trim();
                 if (candidate.Length == 0) continue;
-                name = InstalledFamily(candidate) ?? TypographicFamily(candidate);
+                string name = InstalledFamily(candidate) ?? TypographicFamily(candidate);
                 if (name == null && candidate.IndexOf('_') >= 0) {
                     string spaced = candidate.Replace('_',' ');
                     name = InstalledFamily(spaced) ?? TypographicFamily(spaced);
                 }
                 if (name == null) continue;
+                float? points = null;
                 for (int i=1; i<parts.Length; i++) {
                     float h;
                     if (parts[i].StartsWith("h") && Single.TryParse(parts[i].Substring(1),
                         NumberStyles.AllowDecimalPoint,CultureInfo.InvariantCulture,out h) && !Single.IsNaN(h))
                         points = Math.Max(4,Math.Min(96,h));
                 }
-                break;
+                yield return new GridFont { family = name, Points = points };
             }
-            if (name == family && points == Points) return false;
-            family = name;
-            Points = points;
-            return true;
         }
 
         public void Rebuild(float dpi,float defaultPoints,string defaultFamily = null) {
             ClearFaces();
+            float pixels = (Points ?? defaultPoints) * dpi / 72f;
+            var styles = new[]{FontStyle.Regular,FontStyle.Bold,FontStyle.Italic,FontStyle.Bold|FontStyle.Italic};
+            if (fontFile != null) {
+                if (privateFamily == null && File.Exists(fontFile)) LoadPrivateFont();
+                if (privateFamily != null)
+                    foreach (var style in styles) Faces[style] = new Font(privateFamily,pixels,style,GraphicsUnit.Pixel);
+                return;
+            }
             string name = family ?? defaultFamily;
             if (name == null) return;
-            float pixels = (Points ?? defaultPoints) * dpi / 72f;
-            foreach (var style in new[]{FontStyle.Regular,FontStyle.Bold,FontStyle.Italic,FontStyle.Bold|FontStyle.Italic})
-                Faces[style] = new Font(name,pixels,style,GraphicsUnit.Pixel);
+            foreach (var style in styles) Faces[style] = new Font(name,pixels,style,GraphicsUnit.Pixel);
         }
 
-        bool HasGlyph(FontStyle style,int scalar) {
+        [DllImport("gdi32.dll")]
+        static extern IntPtr AddFontMemResourceEx(byte[] data,uint length,IntPtr reserved,out uint count);
+        [DllImport("gdi32.dll")]
+        static extern bool RemoveFontMemResourceEx(IntPtr font);
+
+        void LoadPrivateFont() {
+            var collection = new PrivateFontCollection();
+            try {
+                var face = new Media.GlyphTypeface(new Uri(fontFile));
+                collection.AddFontFile(fontFile);
+                byte[] data = File.ReadAllBytes(fontFile);
+                var loadedFamily = collection.Families.FirstOrDefault();
+                if (loadedFamily == null) return;
+                // TextRenderer needs a process-private GDI registration for this FontFamily.
+                uint count;
+                privateGdiFont = AddFontMemResourceEx(data,(uint)data.Length,IntPtr.Zero,out count);
+                if (privateGdiFont == IntPtr.Zero) {
+                    loadedFamily.Dispose();
+                    return;
+                }
+                privateFamily = loadedFamily;
+                privateFace = face;
+                privateFonts = collection;
+            } catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            catch (FormatException) { }
+            catch (ArgumentException) { }
+            finally { if (privateFonts == null) collection.Dispose(); }
+        }
+
+        Media.GlyphTypeface GlyphFace(FontStyle style) {
+            if (privateFace != null) return privateFace;
             Media.GlyphTypeface face;
             if (!glyphFaces.TryGetValue(style,out face)) {
                 var familyName = Faces[style].Name;
@@ -86,28 +144,13 @@ namespace Madobe {
                 catch (FormatException) { face = null; }
                 glyphFaces[style] = face;
             }
-            ushort glyph;
-            return face != null && face.CharacterToGlyphMap.TryGetValue(scalar,out glyph) && glyph != 0;
+            return face;
         }
 
-        // UCharCategory values from the Windows ICU headers.
-        enum CharacterCategory : sbyte { PrivateUse = 17, MathSymbol = 24, CurrencySymbol, ModifierSymbol, OtherSymbol }
-        [DllImport("icu.dll",CallingConvention=CallingConvention.Cdecl)]
-        static extern CharacterCategory u_charType(int scalar);
-
-        public bool SuppliesIcon(FontStyle style,string text,GridFont textFont) {
-            if (Faces.Count == 0 || String.IsNullOrEmpty(text)) return false;
-            // Leave runs and presentation/combining sequences together for the text renderer.
-            bool pair = Char.IsSurrogatePair(text,0);
-            if (text.Length != (pair ? 2 : 1)) return false;
-            int scalar = pair ? Char.ConvertToUtf32(text,0) : text[0];
-            switch (u_charType(scalar)) {
-                case CharacterCategory.PrivateUse: return HasGlyph(style,scalar);
-                case CharacterCategory.MathSymbol: case CharacterCategory.CurrencySymbol:
-                case CharacterCategory.ModifierSymbol: case CharacterCategory.OtherSymbol:
-                    return !textFont.HasGlyph(style,scalar) && HasGlyph(style,scalar);
-                default: return false;
-            }
+        public bool HasGlyph(FontStyle style,int scalar) {
+            var face = GlyphFace(style);
+            ushort glyph;
+            return face != null && face.CharacterToGlyphMap.TryGetValue(scalar,out glyph) && glyph != 0;
         }
 
         public LigatureFont Ligatures(FontStyle style) {
@@ -123,6 +166,110 @@ namespace Madobe {
             foreach (var font in Faces.Values) font.Dispose();
             Faces.Clear();
         }
-        public void Dispose() { ClearFaces(); }
+        public void Dispose() {
+            ClearFaces();
+            if (privateFamily != null) privateFamily.Dispose();
+            if (privateFonts != null) privateFonts.Dispose();
+            if (privateGdiFont != IntPtr.Zero) {
+                RemoveFontMemResourceEx(privateGdiFont);
+                privateGdiFont = IntPtr.Zero;
+            }
+        }
+    }
+
+    internal sealed class GridFontSet : IDisposable {
+        GridFont[] configured = new[]{new GridFont()};
+        string option = "";
+        readonly GridFont bundledIcons = new GridFont(Path.Combine(
+            AppDomain.CurrentDomain.BaseDirectory,"fonts","MadobeIcons.otf"));
+        readonly bool[] primaryAscii = new bool[4];
+        readonly Dictionary<string,Font>[] resolved = {
+            new Dictionary<string,Font>(StringComparer.Ordinal), new Dictionary<string,Font>(StringComparer.Ordinal),
+            new Dictionary<string,Font>(StringComparer.Ordinal), new Dictionary<string,Font>(StringComparer.Ordinal)
+        };
+        public GridFont Primary { get { return configured[0]; } }
+        public int MaxTextHeight { get; private set; }
+
+        public bool Configure(string value) {
+            if (value == option) return false;
+            var next = GridFont.Parse(value).ToArray();
+            foreach (var font in configured) font.Dispose();
+            configured = next.Length == 0 ? new[]{new GridFont()} : next;
+            option = value;
+            return true;
+        }
+
+        public void Rebuild(float dpi) {
+            ClearSelections();
+            float points = Primary.Points ?? 12;
+            Primary.Rebuild(dpi,points,"Consolas");
+            MaxTextHeight = Primary.Faces[FontStyle.Regular].Height;
+            for (int i=1; i<configured.Length; i++) {
+                configured[i].Rebuild(dpi,points);
+                MaxTextHeight = Math.Max(MaxTextHeight,configured[i].Faces[FontStyle.Regular].Height);
+            }
+            bundledIcons.Rebuild(dpi,points);
+            foreach (var style in Primary.Faces.Keys) {
+                bool all = true;
+                for (int c=' '; configured.Length > 1 && all && c<127; c++) all = Primary.HasGlyph(style,c);
+                primaryAscii[(int)style] = all;
+            }
+        }
+
+        // An ASCII run can use the primary shaper only if every printable ASCII glyph is available.
+        public bool CanBatchAscii(FontStyle style) { return primaryAscii[(int)style]; }
+
+        public Font FontFor(FontStyle style,string text,bool asciiRun = false) {
+            if (asciiRun || (primaryAscii[(int)style] && text.Length == 1 && text[0] >= ' ' && text[0] < 127))
+                return Primary.Faces[style];
+            if (configured.Length == 1 && (bundledIcons.Faces.Count == 0 || !IsPrivateUse(text)))
+                return Primary.Faces[style];
+
+            var cache = resolved[(int)style];
+            Font font;
+            if (cache.TryGetValue(text,out font)) return font;
+            font = Resolve(style,text);
+            // Bound the cache for grids that keep introducing new text clusters.
+            if (cache.Count >= 8192) cache.Clear();
+            cache.Add(text,font);
+            return font;
+        }
+
+        Font Resolve(FontStyle style,string text) {
+            foreach (var font in configured)
+                if (Covers(font,style,text)) return font.Faces[style];
+            if (bundledIcons.Faces.Count != 0 && IsPrivateUse(text) &&
+                bundledIcons.HasGlyph(style,Char.ConvertToUtf32(text,0))) return bundledIcons.Faces[style];
+            // TextRenderer applies the Windows fallback when the configured faces lack the cluster.
+            return Primary.Faces[style];
+        }
+
+        static bool IsPrivateUse(string text) {
+            if (text.Length == 1) return text[0] >= 0xe000 && text[0] <= 0xf8ff;
+            if (text.Length != 2 || !Char.IsSurrogatePair(text,0)) return false;
+            int scalar = Char.ConvertToUtf32(text,0);
+            return (scalar >= 0xf0000 && scalar <= 0xffffd) || (scalar >= 0x100000 && scalar <= 0x10fffd);
+        }
+
+        static bool Covers(GridFont font,FontStyle style,string text) {
+            for (int i=0; i<text.Length; i++) {
+                int scalar = text[i];
+                if (Char.IsSurrogatePair(text,i)) scalar = Char.ConvertToUtf32(text,i++);
+                // Joiners and variation selectors modify neighboring glyphs.
+                if (scalar == 0x200c || scalar == 0x200d || (scalar >= 0xfe00 && scalar <= 0xfe0f) ||
+                    (scalar >= 0xe0100 && scalar <= 0xe01ef)) continue;
+                if (!font.HasGlyph(style,scalar)) return false;
+            }
+            return true;
+        }
+
+        void ClearSelections() {
+            foreach (var cache in resolved) cache.Clear();
+        }
+
+        public void Dispose() {
+            foreach (var font in configured) font.Dispose();
+            bundledIcons.Dispose();
+        }
     }
 }

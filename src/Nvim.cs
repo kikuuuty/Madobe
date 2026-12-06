@@ -217,7 +217,7 @@ namespace Madobe {
                 if vim.g.madobe_vertical_scrollbar == true then
                     vim.rpcnotify(channel, 'madobe_vertical_scrollbar', channel)
                 end
-                local keys = {'madobe_title_background_color', 'madobe_nerd_font', 'madobe_ligatures'}
+                local keys = {'madobe_title_background_color', 'madobe_ligatures'}
                 local watcher = 'MadobeConfigChanged'..channel
                 vim.cmd(string.format([[
                     function! %s(dict, key, change) abort

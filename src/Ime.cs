@@ -57,8 +57,7 @@ namespace Madobe {
         Point lastScreenAnchor, lastCompositionPoint;
         Rectangle lastArea;
         int lastMask;
-        Font CandidateFont { get { return CellFont(FontStyle.Regular,true); } }
-        int CandidateRowHeight { get { return Math.Max(ch,CandidateFont.Height) + 4; } }
+        int CandidateRowHeight { get { return Math.Max(ch,fonts.MaxTextHeight) + 4; } }
 
         void SetEditorImeMode(string mode) {
             InputMode next;
@@ -236,7 +235,7 @@ namespace Madobe {
                 using (var b = new SolidBrush(target ? SystemColors.Highlight : back)) g.FillRectangle(b,box);
                 Color ink = target ? SystemColors.HighlightText : fore;
                 string glyph = glyphs[i];
-                TextRenderer.DrawText(g,glyph,CellFont(FontStyle.Regular,box.Width == 2*cw,glyph),box,ink,TextFlags);
+                DrawCellText(g,glyph,FontStyle.Regular,box,ink);
                 using (var pen = new Pen(ink,target ? 2 : 1)) g.DrawLine(pen,box.Left,box.Bottom-2,box.Right-1,box.Bottom-2);
             }
             if (Composing && !blinkHidden) {
@@ -244,7 +243,7 @@ namespace Madobe {
                 Color color = ImeCursorColor;
                 using (var pen = new Pen(color.IsEmpty ? fore : color)) g.DrawLine(pen,caret.X,caret.Y,caret.X,caret.Y+ch-1);
             }
-            if (page != null) page.Draw(g,PageBounds(),CandidateFont,CandidateRowHeight,cw);
+            if (page != null) page.Draw(g,PageBounds(),CandidateRowHeight,cw);
         }
 
         int AvailableRows() {
@@ -262,12 +261,12 @@ namespace Madobe {
         }
 
         void LayoutPage() {
-            if (candidateData == null || regularFont.Faces.Count == 0) return;
+            if (candidateData == null || fonts.Primary.Faces.Count == 0) return;
             int rows = AvailableRows();
             if (rows == pageRows) return;
             pageRows = rows;
             page = CandidatePage.Decode(candidateData,candidateData.Length,rows);
-            if (page != null) pageWidth = page.MeasureWidth(CandidateFont,cw);
+            if (page != null) pageWidth = page.Layout(fonts,cw);
         }
 
         bool ReadPage(int index) {
@@ -312,7 +311,7 @@ namespace Madobe {
         void UpdateCandidates(int action,int mask) {
             // Default IME windows can call back into this control. Release the input context
             // and update ownership before forwarding any notification.
-            bool canDraw = Composing && Focused && regularFont.Faces.Count > 0 && (ImmGetProperty(GetKeyboardLayout(0),4) & 0x20000) == 0;
+            bool canDraw = Composing && Focused && fonts.Primary.Faces.Count > 0 && (ImmGetProperty(GetKeyboardLayout(0),4) & 0x20000) == 0;
             for (int i=0; i<32; i++) {
                 int bit = 1<<i;
                 if ((mask & bit) == 0) continue;
