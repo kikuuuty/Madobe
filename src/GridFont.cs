@@ -64,25 +64,33 @@ namespace Madobe {
             yield return choice.ToString();
         }
 
+        static float? ParsePoints(string[] parts) {
+            float? points = null;
+            for (int i=1; i<parts.Length; i++) {
+                float h;
+                if (parts[i].StartsWith("h") && Single.TryParse(parts[i].Substring(1),
+                    NumberStyles.AllowDecimalPoint,CultureInfo.InvariantCulture,out h) && !Single.IsNaN(h))
+                    points = Math.Max(4,Math.Min(96,h));
+            }
+            return points;
+        }
+
         public static IEnumerable<GridFont> Parse(string value) {
-            foreach (string choice in FontChoices(value)) {
-                var parts = choice.Split(':');
-                string candidate = parts[0].Trim();
-                if (candidate.Length == 0) continue;
+            var choices = FontChoices(value).Select(choice => choice.Split(':'))
+                .Where(parts => !String.IsNullOrWhiteSpace(parts[0])).ToArray();
+            var points = Array.ConvertAll(choices,ParsePoints);
+            // A lone size on the last candidate applies to the entire list, as in Neovide.
+            float? sharedPoints = choices.Length > 1 && !points.Take(points.Length-1).Any(size => size.HasValue)
+                ? points[points.Length-1] : null;
+            for (int i=0; i<choices.Length; i++) {
+                string candidate = choices[i][0].Trim();
                 string name = InstalledFamily(candidate) ?? TypographicFamily(candidate);
                 if (name == null && candidate.IndexOf('_') >= 0) {
                     string spaced = candidate.Replace('_',' ');
                     name = InstalledFamily(spaced) ?? TypographicFamily(spaced);
                 }
                 if (name == null) continue;
-                float? points = null;
-                for (int i=1; i<parts.Length; i++) {
-                    float h;
-                    if (parts[i].StartsWith("h") && Single.TryParse(parts[i].Substring(1),
-                        NumberStyles.AllowDecimalPoint,CultureInfo.InvariantCulture,out h) && !Single.IsNaN(h))
-                        points = Math.Max(4,Math.Min(96,h));
-                }
-                yield return new GridFont { family = name, Points = points };
+                yield return new GridFont { family = name, Points = points[i] ?? sharedPoints };
             }
         }
 

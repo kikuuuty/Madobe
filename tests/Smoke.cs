@@ -394,10 +394,17 @@ namespace Madobe {
             ApplyRedraw(n,grid,batches);
             cw = ImePoint(grid,0,out ch).X;
             using (var inherited = Snapshot(grid)) {
+                var area = new Rectangle(0,0,12*cw,2*ch);
+                var cellSize = grid.CellSize;
                 Rpc(n,"nvim_command","set guifont=Consolas:h14,Yu_Gothic:h14,MS_Gothic:h14");
                 ApplyRedraw(n,grid,batches);
                 using (var sized = Snapshot(grid))
-                    Check(SamePixels(inherited,sized,new Rectangle(0,0,12*cw,2*ch)),"inherit the primary size when a fallback omits :h");
+                    Check(SamePixels(inherited,sized,area),"inherit the primary size when a fallback omits :h");
+                Eval(n,"vim.opt.guifont = 'Consolas,Yu Gothic,MS Gothic:h14'");
+                ApplyRedraw(n,grid,batches);
+                using (var shared = Snapshot(grid))
+                    Check(grid.CellSize == cellSize && SamePixels(inherited,shared,area),
+                        "apply a shared trailing :h to the primary and fallback glyphs");
             }
             Eval(n,"vim.fn.setcellwidths({})");
         }
@@ -490,6 +497,12 @@ namespace Madobe {
                 font.Rebuild(96);
                 Check(font.Primary.Faces[FontStyle.Regular].Name == "Segoe UI" && font.Primary.Points == 14,
                     "treat an escaped comma as part of one font name");
+                font.Configure("Consolas,Missing Madobe Test Font:h11");
+                font.Rebuild(96);
+                Check(font.Primary.Points == 11,"apply a shared size even if the last font is missing");
+                font.Configure("Missing Madobe Test Font:h11,Consolas,Segoe_UI:h10");
+                font.Rebuild(96);
+                Check(!font.Primary.Points.HasValue,"keep sizes per font when an earlier sized family is missing");
                 font.Configure("Missing Madobe Test Font:h20");
                 font.Rebuild(96);
                 Check(font.Primary.Faces[FontStyle.Regular].Name == "Consolas" && !font.Primary.Points.HasValue,
