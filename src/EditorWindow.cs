@@ -2,6 +2,7 @@ using System;
 using System.Drawing;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 
 [assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8")]
@@ -18,7 +19,8 @@ namespace Madobe {
         readonly string serverAddress;
         readonly SettingsStore settingsStore;
         readonly string legacyPlacementFile, previousPlacementFile;
-        readonly Settings startupSettings;
+        readonly WindowPlacement? startupPlacement;
+        Preferences currentPreferences;
         SettingsDialog settingsDialog;
         int channel, scrollbarGeneration;
         WindowPlacement? placementBeforeFullscreen;
@@ -37,7 +39,8 @@ namespace Madobe {
                 previousPlacementFile = Path.Combine(appData,"gnvim","window-state.txt");
             }
             settingsStore = new SettingsStore(settingsFile);
-            startupSettings = settingsStore.Load();
+            var startupSettings = settingsStore.Load();
+            startupPlacement = startupSettings.Window;
             serverAddress = GetServerAddress(arguments);
             directory = StartupDirectory(ref arguments);
             nvimArguments = arguments;
@@ -51,7 +54,7 @@ namespace Madobe {
             grid.AccessibleName = "Neovim エディター";
             grid.Dock = DockStyle.Fill;
             Controls.Add(grid);
-            InitializeSettingsButton();
+            InitializeCaptionButtons();
 
             grid.DragEnter += DragFilesOver;
             grid.DragOver += DragFilesOver;
@@ -139,6 +142,7 @@ namespace Madobe {
         }
 
         internal void ApplyPreferences(Preferences preferences) {
+            currentPreferences = preferences.Copy();
             PreviewAppearance(preferences);
             grid.RestoreImeInInsert = preferences.RestoreInsertIme;
             grid.SetImeInCommandLine(preferences.CommandLineIme);
@@ -146,29 +150,22 @@ namespace Madobe {
 
         void OpenSettings() {
             if (!attached || stopped || confirming || settingsDialog != null) return;
+            // Other windows may have saved since this one opened. Only preview the
+            // appearance until Save succeeds, so Cancel also preserves IME history.
             var baseline = settingsStore.Load().Preferences;
-            var committed = baseline;
-            ApplyPreferences(baseline);
-            using (var dialog = new SettingsDialog(baseline,grid.BackColor)) {
+            using (var dialog = new SettingsDialog(baseline,grid.BackColor,
+                edited => settingsStore.SavePreferences(baseline,edited))) {
                 settingsDialog = dialog;
                 dialog.Preview += PreviewAppearance;
-                dialog.Save += edited => {
-                    try {
-                        committed = settingsStore.SavePreferences(baseline,edited);
-                        dialog.DialogResult = DialogResult.OK;
-                    } catch (IOException ex) { ShowSettingsError(dialog,ex); }
-                      catch (UnauthorizedAccessException ex) { ShowSettingsError(dialog,ex); }
-                };
-                try { dialog.ShowDialog(this); }
-                finally { settingsDialog = null; }
+                try {
+                    PreviewAppearance(baseline);
+                    dialog.ShowDialog(this);
+                } finally { settingsDialog = null; }
+                if (stopped || IsDisposed) return;
+                if (dialog.SavedPreferences != null) ApplyPreferences(dialog.SavedPreferences);
+                else PreviewAppearance(currentPreferences);
+                grid.Focus();
             }
-            if (stopped || IsDisposed) return;
-            ApplyPreferences(committed);
-            grid.Focus();
-        }
-
-        static void ShowSettingsError(SettingsDialog dialog,Exception ex) {
-            MessageBox.Show(dialog,"設定を保存できませんでした。\n"+ex.Message,"Madobe",MessageBoxButtons.OK,MessageBoxIcon.Error);
         }
 
         void Post(Action action) {
@@ -190,7 +187,7 @@ namespace Madobe {
                 if (stopped) return;
                 attached = true;
                 settingsButton.Enabled = true;
-                SetVerticalScrollbar(startupSettings.Preferences.VerticalScrollbar);
+                SetVerticalScrollbar(currentPreferences.VerticalScrollbar);
                 grid.AllowDrop = true;
                 SetFocus(ContainsFocus);
                 if (!waitingForFrame) {
@@ -239,7 +236,7 @@ namespace Madobe {
 
         protected override void OnLoad(EventArgs e) {
             base.OnLoad(e);
-            var placement = startupSettings.Window;
+            var placement = startupPlacement;
             if (!placement.HasValue || !placement.Value.IsValid)
                 placement = WindowPlacement.ReadLegacy(legacyPlacementFile) ?? WindowPlacement.ReadLegacy(previousPlacementFile);
             if (placement.HasValue) placement.Value.Restore(this);
@@ -289,20 +286,29 @@ namespace Madobe {
             nvim.Notify("nvim_ui_try_resize",size.Width,size.Height);
         }
 
-        void Finish(string error) {
+        async void Finish(string error) {
             if (stopped) return;
             stopped = true;
-            if (settingsDialog != null) settingsDialog.Close();
             startupFallback.Stop();
+            resize.Stop();
+            if (settingsDialog != null && settingsDialog.PendingSave != null)
+                await settingsDialog.PendingSave;
+            if (settingsDialog != null) settingsDialog.Close();
             if (!String.IsNullOrWhiteSpace(error))
                 MessageBox.Show(waitingForFrame ? null : this,error,"Madobe",MessageBoxButtons.OK,MessageBoxIcon.Error);
-            Close();
+            if (attached) {
+                var placement = placementBeforeFullscreen ?? WindowPlacement.Capture(this,lastMaximized);
+                await Task.Run(() => settingsStore.SaveWindow(placement));
+                attached = false;
+            }
+            if (!IsDisposed) Close();
         }
 
         protected override async void OnFormClosing(FormClosingEventArgs e) {
             base.OnFormClosing(e);
-            if (stopped || !attached) return;
+            if (!attached) return;
             e.Cancel = true;
+            if (stopped) return; // Finish will close after the pending writes complete.
             grid.Focus();
             if (confirming) return;
             confirming = true;
@@ -326,7 +332,6 @@ namespace Madobe {
         }
 
         protected override void OnFormClosed(FormClosedEventArgs e) {
-            if (attached) settingsStore.SaveWindow(placementBeforeFullscreen ?? WindowPlacement.Capture(this,lastMaximized));
             stopped = true;
             startupFallback.Dispose();
             resize.Dispose();

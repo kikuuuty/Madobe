@@ -5,20 +5,26 @@ using System.Runtime.Serialization.Json;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
+using System.Xml;
 
 namespace Madobe {
     [DataContract]
     internal sealed class Preferences {
         [DataMember(Name="verticalScrollbar")] internal bool VerticalScrollbar;
-        [DataMember(Name="ligatures")] internal bool Ligatures = true;
+        [DataMember(Name="ligatures")] internal bool Ligatures;
         [DataMember(Name="titleBackground")] internal string TitleBackground;
         [DataMember(Name="restoreInsertIme")] internal bool RestoreInsertIme;
-        [DataMember(Name="commandLineIme")] internal bool CommandLineIme = true;
+        [DataMember(Name="commandLineIme")] internal bool CommandLineIme;
         [DataMember(Name="halfWidthCursor")] internal string HalfWidthCursor;
         [DataMember(Name="fullWidthCursor")] internal string FullWidthCursor;
 
+        internal Preferences() { SetDefaults(); }
+
+        // DataContractJsonSerializer bypasses the constructor. Supply defaults for omitted fields.
         [OnDeserializing]
-        void SetDefaults(StreamingContext context) {
+        void OnDeserializing(StreamingContext context) { SetDefaults(); }
+
+        void SetDefaults() {
             Ligatures = true;
             CommandLineIme = true;
         }
@@ -43,6 +49,7 @@ namespace Madobe {
     }
 
     internal sealed class SettingsStore {
+        const int PreferencesTimeoutMs = 2000, PlacementTimeoutMs = 100;
         readonly string path, mutexName;
 
         internal SettingsStore(string path) {
@@ -54,14 +61,23 @@ namespace Madobe {
 
         Settings Read() {
             try {
-                using (var file = new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite | FileShare.Delete)) {
-                    var settings = (Settings)new DataContractJsonSerializer(typeof(Settings)).ReadObject(file) ?? new Settings();
+                using (var file = new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite | FileShare.Delete))
+                using (var reader = JsonReaderWriterFactory.CreateJsonReader(file,XmlDictionaryReaderQuotas.Max)) {
+                    // The serializer alone accepts an array as a settings object with no fields.
+                    if (reader.MoveToContent() != XmlNodeType.Element || reader.GetAttribute("type") != "object")
+                        throw new SerializationException();
+                    var settings = (Settings)new DataContractJsonSerializer(typeof(Settings)).ReadObject(reader);
                     if (settings.Preferences == null) settings.Preferences = new Preferences();
                     return settings;
                 }
             } catch (FileNotFoundException) { return new Settings(); }
               catch (DirectoryNotFoundException) { return new Settings(); }
-              catch (SerializationException) { return new Settings(); }
+              catch (SerializationException ex) { throw InvalidSettings(ex); }
+              catch (XmlException ex) { throw InvalidSettings(ex); }
+        }
+
+        IOException InvalidSettings(Exception cause) {
+            return new IOException("設定ファイルの形式が正しくありません。内容を確認してください。\n"+path,cause);
         }
 
         internal Settings Load() {
@@ -71,20 +87,22 @@ namespace Madobe {
         }
 
         internal Preferences SavePreferences(Preferences baseline,Preferences edited) {
-            return Update(settings => settings.Preferences.MergeChanges(baseline,edited)).Preferences;
+            return Update(PreferencesTimeoutMs,settings => settings.Preferences.MergeChanges(baseline,edited)).Preferences;
         }
 
         internal void SaveWindow(WindowPlacement placement) {
             if (!placement.IsValid) return;
-            try { Update(settings => settings.Window = placement); }
+            try { Update(PlacementTimeoutMs,settings => settings.Window = placement); }
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
         }
 
-        Settings Update(Action<Settings> change) {
-            using (var mutex = new Mutex(false,mutexName)) {
+        internal Mutex OpenMutex() { return new Mutex(false,mutexName); }
+
+        Settings Update(int timeoutMs,Action<Settings> change) {
+            using (var mutex = OpenMutex()) {
                 try {
-                    if (!mutex.WaitOne(2000)) throw new IOException("Madobe の設定ファイルは別のウィンドウで使用中です。");
+                    if (!mutex.WaitOne(timeoutMs)) throw new IOException("Madobe の設定ファイルは別のウィンドウで使用中です。");
                 } catch (AbandonedMutexException) { }
                 try {
                     var settings = Read();

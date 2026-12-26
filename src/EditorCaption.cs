@@ -7,11 +7,15 @@ using System.Windows.Forms;
 namespace Madobe {
     internal sealed partial class EditorWindow {
         const int WmNcHitTest = 0x0084, WmNcMouseMove = 0x00a0, WmNcLeftDown = 0x00a1, WmNcMouseLeave = 0x02a2;
-        const int WmSysCommand = 0x0112, WmMouseMove = 0x0200, WmLeftUp = 0x0202, WmCaptureChanged = 0x0215;
-        const int HtTransparent = -1, HtClient = 1, HtCaption = 2, HtSysMenu = 3, HtMaxButton = 9;
-        const int WsCaption = 0x00c00000, SmCyCaption = 4, WmNcCalcSize = 0x0083, HtTop = 12;
-        [DllImport("user32")] static extern bool IsZoomed(IntPtr hwnd);
+        const int WmSettingChange = 0x001a, WmWindowPosChanged = 0x0047, WmNcCalcSize = 0x0083;
+        const int WmNcPaint = 0x0085, WmNcActivate = 0x0086, WmSysCommand = 0x0112;
+        const int WmMouseMove = 0x0200, WmLeftDown = 0x0201, WmLeftUp = 0x0202, WmCaptureChanged = 0x0215;
+        const int HtTransparent = -1, HtClient = 1, HtCaption = 2, HtSysMenu = 3, HtMaxButton = 9, HtTop = 12;
+        const int WsCaption = 0x00c00000, SmCyCaption = 4;
+        const uint MfByPosition = 0x400, TpmRightButton = 0x02, TpmReturnCmd = 0x100;
+        const int TmeLeave = 0x02, TmeNonClient = 0x10, SysCommandMask = 0xfff0;
         const int SettingsCommand = 0x1a00, ScMinimize = 0xf020, ScMaximize = 0xf030, ScClose = 0xf060, ScRestore = 0xf120;
+        [DllImport("user32")] static extern bool IsZoomed(IntPtr hwnd);
         [StructLayout(LayoutKind.Sequential)]
         struct MouseTracking { public int Size, Flags; public IntPtr Window; public uint Time; }
         [StructLayout(LayoutKind.Sequential)]
@@ -28,6 +32,7 @@ namespace Madobe {
         CaptionButton settingsButton, minimizeButton, maximizeButton, closeButton;
         CaptionButton[] captionButtons;
         ToolTip captionTip;
+        Font captionFont;
         Color captionForeground, captionBackground;
         bool maximizePressed;
         int topResizeHeight;
@@ -46,7 +51,7 @@ namespace Madobe {
             }
         }
 
-        void InitializeSettingsButton() {
+        void InitializeCaptionButtons() {
             settingsButton = new CaptionButton(CaptionGlyph.Settings,"CaptionSettings","Madobe の設定") { Enabled=false };
             minimizeButton = new CaptionButton(CaptionGlyph.Minimize,"CaptionMinimize","最小化");
             maximizeButton = new CaptionButton(CaptionGlyph.Maximize,"CaptionMaximize","最大化");
@@ -72,14 +77,14 @@ namespace Madobe {
         void SetUpCaption() {
             var menu = GetSystemMenu(Handle,false);
             if (menu != IntPtr.Zero)
-                InsertMenu(menu,0,0x400,(UIntPtr)SettingsCommand,"Madobe の設定(&O)…");
+                InsertMenu(menu,0,MfByPosition,(UIntPtr)SettingsCommand,"Madobe の設定(&O)…");
             LayoutCaption();
         }
 
         void OpenCaptionMenu(Point origin) {
             var menu = GetSystemMenu(Handle,false);
             if (menu == IntPtr.Zero) return;
-            int command = TrackPopupMenuEx(menu,0x102,origin.X,origin.Y,Handle,IntPtr.Zero); // TPM_RETURNCMD | TPM_RIGHTBUTTON
+            int command = TrackPopupMenuEx(menu,TpmReturnCmd | TpmRightButton,origin.X,origin.Y,Handle,IntPtr.Zero);
             if (command != 0) WindowCommand(command);
         }
 
@@ -117,7 +122,14 @@ namespace Madobe {
 
         protected override void OnDpiChanged(DpiChangedEventArgs e) {
             base.OnDpiChanged(e);
+            ReleaseCaptionFont();
             LayoutCaption();
+        }
+
+        void ReleaseCaptionFont() {
+            if (captionFont == null) return;
+            captionFont.Dispose();
+            captionFont = null;
         }
 
         void UpdateCaptionColors(Color background,Color foreground) {
@@ -143,7 +155,8 @@ namespace Madobe {
             if (Icon != null) e.Graphics.DrawIcon(Icon,icon);
             int left = icon.Right+ScaleCaption(6);
             var title = new Rectangle(left,0,Math.Max(0,settingsButton.Left-left-ScaleCaption(6)),Padding.Top);
-            TextRenderer.DrawText(e.Graphics,Text,SystemFonts.CaptionFont,title,captionForeground,
+            if (captionFont == null) captionFont = SystemFonts.CaptionFont;
+            TextRenderer.DrawText(e.Graphics,Text,captionFont,title,captionForeground,
                 TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
         }
 
@@ -152,8 +165,6 @@ namespace Madobe {
             Invalidate(CaptionBounds);
         }
 
-        const int WmWindowPosChanged = 0x0047;
-        const int WmNcPaint = 0x0085, WmNcActivate = 0x0086;
         bool processingWindowPosition;
         protected override void SetBoundsCore(int x,int y,int width,int height,BoundsSpecified specified) {
             // WinForms reconstructs the outer height from the client size using the full resize frame.
@@ -162,36 +173,57 @@ namespace Madobe {
         }
 
         protected override void WndProc(ref Message m) {
-            if (m.Msg == WmWindowPosChanged && !processingWindowPosition && HasCaption && !IsZoomed(m.HWnd)) {
-                processingWindowPosition = true;
-                try { base.WndProc(ref m); }
-                finally { processingWindowPosition = false; }
-                return;
-            }
-            if (m.Msg == WmNcCalcSize && HasCaption && !IsZoomed(m.HWnd)) {
-                // Both RECT and NCCALCSIZE_PARAMS start with the proposed window rectangle.
-                int top = Marshal.ReadInt32(m.LParam,sizeof(int))+ScaleCaption(1);
-                base.WndProc(ref m);
-                topResizeHeight = Marshal.ReadInt32(m.LParam,sizeof(int))-top;
-                Marshal.WriteInt32(m.LParam,sizeof(int),top);
-                m.Result = IntPtr.Zero;
-                return;
-            }
-            if (m.Msg == WmSysCommand && ((int)m.WParam & 0xfff0) == SettingsCommand) {
+            if (m.Msg == WmSysCommand && (m.WParam.ToInt64() & SysCommandMask) == SettingsCommand) {
                 Post(OpenSettings);
                 return;
             }
-            if (HasCaption && maximizeButton != null && HandleMaximizeMouse(ref m)) return;
-            // Process activation without letting DefWindowProc flash the native frame over our caption.
-            if (m.Msg == WmNcActivate && HasCaption && WindowState == FormWindowState.Normal)
-                m.LParam = new IntPtr(-1);
+            if (m.Msg == WmSettingChange) ReleaseCaptionFont();
+            if (!HasCaption) { base.WndProc(ref m); return; }
+            if (maximizeButton != null && HandleMaximizeMouse(ref m)) return;
+
+            switch (m.Msg) {
+                case WmWindowPosChanged:
+                    if (processingWindowPosition || IsZoomed(m.HWnd)) break;
+                    HandleWindowPositionChanged(ref m);
+                    return;
+                case WmNcCalcSize:
+                    if (IsZoomed(m.HWnd)) break;
+                    HandleNcCalcSize(ref m);
+                    return;
+                case WmNcHitTest:
+                    HandleCaptionHitTest(ref m);
+                    return;
+                case WmNcActivate:
+                    // Suppress the native frame flash when activation changes.
+                    if (WindowState == FormWindowState.Normal) m.LParam = new IntPtr(-1);
+                    break;
+            }
             base.WndProc(ref m);
+            if (m.Msg == WmSettingChange) LayoutCaption();
             // Only repair the strip after actual frame painting. Repainting on activation
             // can briefly expose the editor background when the caption has its own color.
-            if (m.Msg == WmNcPaint && HasCaption &&
-                topResizeHeight > 0 && WindowState == FormWindowState.Normal)
+            if (m.Msg == WmNcPaint && topResizeHeight > 0 && WindowState == FormWindowState.Normal)
                 Invalidate(new Rectangle(0,0,ClientSize.Width,topResizeHeight),true);
-            if (!HasCaption || captionButtons == null || m.Msg != WmNcHitTest || m.Result.ToInt64() != HtClient) return;
+        }
+
+        void HandleWindowPositionChanged(ref Message m) {
+            processingWindowPosition = true;
+            try { base.WndProc(ref m); }
+            finally { processingWindowPosition = false; }
+        }
+
+        void HandleNcCalcSize(ref Message m) {
+            // Both RECT and NCCALCSIZE_PARAMS start with the proposed window rectangle.
+            int top = Marshal.ReadInt32(m.LParam,sizeof(int))+ScaleCaption(1);
+            base.WndProc(ref m);
+            topResizeHeight = Marshal.ReadInt32(m.LParam,sizeof(int))-top;
+            Marshal.WriteInt32(m.LParam,sizeof(int),top);
+            m.Result = IntPtr.Zero;
+        }
+
+        void HandleCaptionHitTest(ref Message m) {
+            base.WndProc(ref m);
+            if (captionButtons == null || m.Result.ToInt64() != HtClient) return;
             var point = PointToClient(MessagePoint(m.LParam));
             if (!CaptionBounds.Contains(point)) return;
             if (point.X < settingsButton.Left && point.Y < topResizeHeight && WindowState == FormWindowState.Normal)
@@ -211,8 +243,8 @@ namespace Madobe {
             if (m.Msg == WmNcMouseMove) {
                 bool overButton = m.WParam.ToInt64() == HtMaxButton;
                 if (overButton && !maximizeButton.Hot) {
-                    var request = new MouseTracking { Size=Marshal.SizeOf(typeof(MouseTracking)),Flags=0x12,Window=Handle };
-                    TrackMouseEvent(ref request); // TME_NONCLIENT | TME_LEAVE
+                    var request = new MouseTracking { Size=Marshal.SizeOf(typeof(MouseTracking)),Flags=TmeNonClient | TmeLeave,Window=Handle };
+                    TrackMouseEvent(ref request);
                 }
                 maximizeButton.SetMouseState(overButton,false);
             } else if (m.Msg == WmNcMouseLeave) maximizeButton.SetMouseState(false,false);
@@ -237,7 +269,10 @@ namespace Madobe {
         }
 
         protected override void Dispose(bool disposing) {
-            if (disposing && captionTip != null) captionTip.Dispose();
+            if (disposing) {
+                ReleaseCaptionFont();
+                if (captionTip != null) captionTip.Dispose();
+            }
             base.Dispose(disposing);
         }
 
@@ -267,6 +302,13 @@ namespace Madobe {
             }
             protected override void WndProc(ref Message m) {
                 if (glyph == CaptionGlyph.Maximize && m.Msg == WmNcHitTest) { m.Result = (IntPtr)HtTransparent; return; }
+                // Keep keyboard focus in the grid on mouse-down, but allow PerformClick for accessibility.
+                if (m.Msg == WmLeftDown) {
+                    SetStyle(ControlStyles.Selectable,false);
+                    try { base.WndProc(ref m); }
+                    finally { SetStyle(ControlStyles.Selectable,true); }
+                    return;
+                }
                 base.WndProc(ref m);
             }
             protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); SetMouseState(true,pressed); }

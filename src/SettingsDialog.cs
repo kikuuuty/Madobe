@@ -1,18 +1,23 @@
 using System;
 using System.Drawing;
+using System.IO;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 
 namespace Madobe {
     internal sealed class SettingsDialog : Form {
         readonly Preferences edited;
+        readonly Func<Preferences,Preferences> savePreferences;
         readonly TableLayoutPanel fields = new TableLayoutPanel();
         readonly Panel viewport = new Panel();
         readonly FlowLayoutPanel actions = new FlowLayoutPanel();
 
         internal event Action<Preferences> Preview;
-        internal event Action<Preferences> Save;
+        internal Task PendingSave { get; private set; }
+        internal Preferences SavedPreferences { get; private set; }
 
-        internal SettingsDialog(Preferences preferences,Color editorBackground) {
+        internal SettingsDialog(Preferences preferences,Color editorBackground,Func<Preferences,Preferences> savePreferences) {
+            this.savePreferences = savePreferences;
             edited = preferences.Copy();
             Text = "Madobe の設定";
             Name = "MadobeSettings";
@@ -51,7 +56,7 @@ namespace Madobe {
             var save = new Button { Name="SaveSettings",Text="保存",AutoSize=true,MinimumSize=new Size(82,27) };
             var cancel = new Button { Name="CancelSettings",Text="キャンセル",AutoSize=true,
                 MinimumSize=new Size(82,27),DialogResult=DialogResult.Cancel };
-            save.Click += (sender,e) => { if (Save != null) Save(edited); };
+            save.Click += (sender,e) => PendingSave = SaveAsync();
             AcceptButton = save;
             CancelButton = cancel;
             actions.AutoSize = true;
@@ -67,6 +72,27 @@ namespace Madobe {
             viewport.Controls.Add(fields);
             Controls.Add(viewport);
             Controls.Add(actions);
+        }
+
+        async Task SaveAsync() {
+            var snapshot = edited.Copy();
+            Enabled = false;
+            try {
+                SavedPreferences = await Task.Run(() => savePreferences(snapshot));
+                DialogResult = DialogResult.OK;
+            } catch (IOException ex) { ShowSaveError(ex); }
+              catch (UnauthorizedAccessException ex) { ShowSaveError(ex); }
+            finally { Enabled = true; }
+        }
+
+        void ShowSaveError(Exception ex) {
+            MessageBox.Show(this,"設定を保存できませんでした。\n"+ex.Message,"Madobe",MessageBoxButtons.OK,MessageBoxIcon.Error);
+        }
+
+        protected override void OnFormClosing(FormClosingEventArgs e) {
+            base.OnFormClosing(e);
+            // Once the write starts, Cancel must not report that the edits were discarded.
+            if (PendingSave != null && !PendingSave.IsCompleted) e.Cancel = true;
         }
 
         protected override void OnLoad(EventArgs e) {

@@ -1429,12 +1429,18 @@ namespace Madobe {
                 }
 
                 CheckSettingsCaption(frame);
+                Check(grid.Focused,"return keyboard focus to the editor after closing settings");
+                SendMessage(frame.Handle,0x1a,IntPtr.Zero,IntPtr.Zero); // WM_SETTINGCHANGE
+                frame.Refresh();
+                Check(VisibleTitleHeight(frame,grid) == normalHeight,"redraw the caption after refreshing system fonts");
                 var minimize = (Button)frame.Controls.Find("CaptionMinimize",false).Single();
                 var close = (Button)frame.Controls.Find("CaptionClose",false).Single();
                 Check(SendMessage(frame.Handle,0x84,IntPtr.Zero,ScreenPosition(frame,frame.Width/3,1)).ToInt32() == 12,
                     "keep the top edge resizable above the title");
                 ClickCaptionButton(minimize,() => frame.WindowState == FormWindowState.Minimized,"minimize near the top of the button",true);
                 frame.WindowState = FormWindowState.Normal;
+                frame.Activate();
+                PumpUntil(() => grid.Focused && frame.ActiveControl == grid,"restore keyboard input to the editor after minimizing");
                 Eval(grid.Engine,"vim.api.nvim_set_current_line('unsaved')");
                 ClickCaptionButton(close,() => frame.Text.StartsWith("終了の確認"),"ask before closing with unsaved edits on mouse click");
                 PumpUntil(() => (string)((Dictionary<string,object>)Rpc(grid.Engine,"nvim_get_mode"))["mode"] == "r?",
@@ -1457,7 +1463,9 @@ namespace Madobe {
                     timer.Stop();
                     try { edit(dialog); ran = true; }
                     catch (Exception ex) { failure = ex; }
-                    finally { if (dialog.DialogResult == DialogResult.None) dialog.Close(); }
+                    finally {
+                        if (dialog.PendingSave == null && dialog.DialogResult == DialogResult.None) dialog.Close();
+                    }
                 };
                 timer.Start();
                 if (fromMenu) {
@@ -1472,6 +1480,63 @@ namespace Madobe {
         static CheckBox SettingCheckBox(SettingsDialog dialog,string label) {
             var fields = dialog.Controls.OfType<Panel>().SelectMany(panel => panel.Controls.OfType<TableLayoutPanel>()).Single();
             return fields.Controls.OfType<CheckBox>().Single(control => control.AccessibleName.StartsWith(label,StringComparison.Ordinal));
+        }
+
+        static void SettingsPersistence(string dir) {
+            string path = Path.Combine(dir,"preferences.json");
+            var store = new SettingsStore(path);
+            var defaults = new Preferences();
+            var edited = defaults.Copy();
+            // Exercise every persisted field independently, including future additions.
+            var fields = typeof(Preferences).GetFields(System.Reflection.BindingFlags.Instance |
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public);
+            foreach (var field in fields) {
+                if (field.FieldType == typeof(bool)) field.SetValue(edited,!(bool)field.GetValue(defaults));
+                else if (field.FieldType == typeof(string)) field.SetValue(edited,"#123456");
+                else throw new Exception("Add a test value for "+field.Name);
+                store.SavePreferences(defaults,edited);
+                var saved = store.Load().Preferences;
+                Check(Object.Equals(field.GetValue(saved),field.GetValue(edited)),"persist "+field.Name);
+                edited = defaults.Copy();
+            }
+            var merged = store.Load().Preferences;
+            Check(fields.All(f => !Object.Equals(f.GetValue(merged),f.GetValue(defaults))),
+                "keep unrelated changes while merging stale preference snapshots");
+            store.SavePreferences(merged,defaults);
+            var restored = store.Load().Preferences;
+            Check(fields.All(f => Object.Equals(f.GetValue(restored),f.GetValue(defaults))),
+                "restore every preference to its default value");
+
+            using (var form = new Form())
+            using (var mutex = store.OpenMutex()) {
+                var placement = WindowPlacement.Capture(form,false);
+                mutex.WaitOne();
+                try {
+                    var attempt = System.Threading.Tasks.Task.Run(() => {
+                        var elapsed = Stopwatch.StartNew();
+                        store.SaveWindow(placement);
+                        return elapsed.ElapsedMilliseconds;
+                    });
+                    Check(attempt.Result < 1000 && !store.Load().Window.HasValue,
+                        "skip automatic placement save promptly when another writer owns the settings lock");
+                } finally { mutex.ReleaseMutex(); }
+            }
+
+            CheckDamagedSettings(path,"{\"preferences\":{\"ligatures\":false},\"window\":{\"width\":");
+            CheckDamagedSettings(path,"null");
+            CheckDamagedSettings(path,"[]");
+        }
+
+        static void CheckDamagedSettings(string path,string damaged) {
+            var store = new SettingsStore(path);
+            File.WriteAllText(path,damaged);
+            Check(store.Load().Preferences.Ligatures,"start with defaults if settings are unreadable");
+            using (var form = new Form()) store.SaveWindow(WindowPlacement.Capture(form,false));
+            Check(File.ReadAllText(path) == damaged,"preserve damaged settings during automatic placement save");
+            bool rejected = false;
+            try { store.SavePreferences(new Preferences(),new Preferences { VerticalScrollbar=true }); }
+            catch (IOException) { rejected = true; }
+            Check(rejected && File.ReadAllText(path) == damaged,"report damaged settings without overwriting on explicit save");
         }
 
         static void ChangeGuiSettings(string dir) {
@@ -1517,16 +1582,36 @@ namespace Madobe {
                     SettingCheckBox(dialog,"縦スクロールバー").Checked = true;
                     SettingCheckBox(dialog,"挿入・置換モード").Checked = true;
                     SettingCheckBox(dialog,"コマンドライン").Checked = false;
-                    ((Button)dialog.AcceptButton).PerformClick();
+                    using (var mutex = store.OpenMutex()) {
+                        mutex.WaitOne();
+                        try {
+                            ((Button)dialog.AcceptButton).PerformClick();
+                            bool responded = false;
+                            dialog.BeginInvoke((Action)(() => responded = true));
+                            PumpUntil(() => responded,"process UI messages while waiting for the settings lock");
+                            Check(!dialog.Enabled && !dialog.PendingSave.IsCompleted && !store.Load().Preferences.VerticalScrollbar,
+                                "prevent duplicate saves and cancellation while the write is pending");
+                        } finally { mutex.ReleaseMutex(); }
+                    }
                 });
                 PumpUntil(() => BarFor(grid,win) != null && (bool)Eval(n,observer),"keep the saved scrollbar enabled after closing the dialog");
                 var saved = store.Load().Preferences;
                 Check(saved.VerticalScrollbar && saved.RestoreInsertIme && !saved.CommandLineIme && grid.RestoreImeInInsert,
                     "save and apply the IME preferences");
 
-                var colorChange = defaults.Copy();
+                var colorChange = saved.Copy();
                 colorChange.TitleBackground = "#123456";
-                store.SavePreferences(defaults,colorChange);
+                colorChange.RestoreInsertIme = false;
+                var previousCaption = frame.AppliedCaptionColor;
+                store.SavePreferences(saved,colorChange);
+                EditGuiSettings(frame,gear,false,dialog => {
+                    Check(grid.RestoreImeInInsert,"keep the current IME policy while previewing another window's settings");
+                    SettingCheckBox(dialog,"縦スクロールバー").Checked = false;
+                    ((Button)dialog.CancelButton).PerformClick();
+                });
+                Check(frame.AppliedCaptionColor == previousCaption && grid.Scrollbars != null && grid.RestoreImeInInsert,
+                    "restore this window's appearance and IME settings on cancel after an external save");
+                Check(!store.Load().Preferences.RestoreInsertIme,"preserve the other window's IME settings on cancel");
                 n.Notify("nvim_command","qa!");
                 PumpUntil(() => frame.IsDisposed,"save window placement after the settings test");
                 var merged = store.Load();
@@ -1536,9 +1621,25 @@ namespace Madobe {
             using (var frame = new EditorWindow(new[]{"--clean"},state)) {
                 var grid = ShowTestWindow(frame);
                 ExpectCaption(frame,0x123456,"restore saved appearance on the next launch");
-                Check(grid.Scrollbars != null && grid.RestoreImeInInsert,"restore scrollbar and IME settings on the next launch");
-                grid.Engine.Notify("nvim_command","qa!");
-                PumpUntil(() => frame.IsDisposed,"close the restored settings test window");
+                Check(grid.Scrollbars != null && !grid.RestoreImeInInsert,"restore scrollbar and IME settings on the next launch");
+                using (var exited = new ManualResetEventSlim()) {
+                    grid.Engine.Stopped += reason => exited.Set();
+                    EditGuiSettings(frame,(Button)frame.Controls["CaptionSettings"],false,dialog => {
+                        SettingCheckBox(dialog,"フォントの合字").Checked = false;
+                        using (var mutex = store.OpenMutex()) {
+                            mutex.WaitOne();
+                            try {
+                                ((Button)dialog.AcceptButton).PerformClick();
+                                grid.Engine.Notify("nvim_command","qa!");
+                                PumpUntil(() => exited.IsSet,"handle Neovim exit during a pending settings write");
+                                Application.DoEvents();
+                                Check(!frame.IsDisposed && dialog.Visible,"defer closing until the explicit save finishes");
+                            } finally { mutex.ReleaseMutex(); }
+                        }
+                    });
+                    PumpUntil(() => frame.IsDisposed,"close the restored settings test window");
+                    Check(!store.Load().Preferences.Ligatures,"finish the pending preference write before shutdown");
+                }
             }
         }
 
@@ -2053,7 +2154,7 @@ namespace Madobe {
             ExpectImeMode(grid,"<Esc>","n",false,"leave Insert before replacing");
             ExpectImeMode(grid,"R","R",true,"enter Replace directly from Normal");
             if (japanese) Check(ImeContext.GetImeMode(grid.Handle) == ImeMode.Katakana,"restore Katakana in Replace");
-            ExpectImeMode(grid,"<C-r>=","c",false,"honor the command-line IME setting from init.lua");
+            ExpectImeMode(grid,"<C-r>=","c",false,"honor the saved command-line IME setting");
             ExpectImeMode(grid,"<Esc>","R",true,"return from the expression prompt to Replace");
             if (japanese) {
                 Check(ImeContext.GetImeMode(grid.Handle) == ImeMode.Katakana,"retain the saved mode across the expression prompt");
@@ -2271,7 +2372,7 @@ namespace Madobe {
                             MousePointer(args[0]);
                         }
                         else {
-                            StartupErrors(args[0]); StartupPresentation(args[0]); ChangeGuiSettings(args[0]); Scrollbars(args[0]);
+                            SettingsPersistence(args[0]); StartupErrors(args[0]); StartupPresentation(args[0]); ChangeGuiSettings(args[0]); Scrollbars(args[0]);
                             CachedRowScrolling(); JapaneseRowPixels(); PresentationDamage(); ProgrammingLigatures(args[0]);
                             AttachToServer(args[0]); FontFamilyNames(); Candidates(); Editor(args[0]); IconFallback(args[0]);
                             StartupArguments(args[0]); DropAndPlacement(args[0]);
