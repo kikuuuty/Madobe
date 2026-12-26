@@ -1,164 +1,85 @@
 # Madobe
 
-Windows 11 x64 向けの、C# で書いた軽量な Neovim GUI です。起動するとウィンドウ全体が Neovim の編集画面になります。普段の `init.lua`、プラグイン、配色、キーマップを使えます。
+Madobe は Windows 11 x64 向けの軽量な Neovim GUI です。普段の `init.lua`、プラグイン、配色、キーマップをそのまま使えます。
+
+- **日本語入力** — 変換中の文字をカーソル位置に表示します。カーソルの色で半角・全角を見分けられます。
+- **フォント** — 英数字と日本語に別々のフォントを指定できます。合字や Nerd Fonts のアイコンにも対応しています。
+- **ウィンドウ操作** — 分割したウィンドウごとに縦スクロールバーを使えます。`F11` で全画面表示を切り替えられます。
 
 ## インストール
 
-Windows 11 x64 用のインストーラーは、最新版のリリースページの「Assets」にある `Madobe-<バージョン>-Setup-x64.exe` です。[GitHub Releases からダウンロード](https://github.com/kikuuuty/Madobe/releases/latest)
+1. **Neovim 0.11 以降**をインストールし、PowerShell で `nvim.exe --version` を実行してバージョンを確認します。
+2. [GitHub Releases](https://github.com/kikuuuty/Madobe/releases/latest) の「Assets」から `Madobe-<バージョン>-Setup-x64.exe` をダウンロードし、管理者権限でインストールします。
+3. スタートメニューから「Madobe」を起動します。ファイルはエクスプローラーから編集画面にドラッグ＆ドロップして開けます。
 
-Madobe は別途インストールした Neovim を使用します。Neovim 0.11 以降の `nvim.exe` を PATH に入れるか、環境変数 `MADOBE_NVIM` に実行ファイルのパスを指定してください。
+`nvim.exe` が見つからない場合は、実行ファイルのあるフォルダーを `PATH` に追加してください。環境変数 `MADOBE_NVIM` に `nvim.exe` のフルパスを指定すると、`PATH` より優先されます。
 
-Madobe が `nvim.exe` を見つけられない場合は、PowerShell で `where.exe nvim.exe` を実行して PATH から見つかる場所を確認できます。`MADOBE_NVIM` を設定している場合はその値が優先されます。`& $env:MADOBE_NVIM --version` で指定先の Neovim のバージョンを確認できます。
+## 設定
 
-`Madobe-<バージョン>-Setup-x64.exe` をダブルクリックしてインストールし、スタートメニューから「Madobe」を起動します。インストールには管理者権限が必要です。既定のインストール先は `%ProgramFiles%\Madobe` で、すべてのユーザーがスタートメニューから起動できます。更新するときは新しいセットアップを実行し、削除するときは Windows の「設定」→「アプリ」→「インストールされているアプリ」から「Madobe」を選びます。
+### 表示と日本語入力
 
-## コマンドラインからの起動
+> v2.2.0 には設定画面がありません。[v2.2.0 の設定方法](https://github.com/kikuuuty/Madobe/blob/v2.2.0/README.md) を参照してください。
 
-以下はソースからビルドした場合の例です。既定の場所にインストールした場合は `.\bin\madobe.exe` の代わりに `& "$env:ProgramFiles\Madobe\madobe.exe"` を使えます。手動で配置するときは `madobe.exe.config` と `fonts` フォルダーを実行ファイルの隣に置いてください。
+タイトルバーの歯車、または `Alt+Space` のメニューから「Madobe の設定」を開きます。表示の変更はその場で確認でき、「保存」で確定します。
+
+| 設定項目 | 既定値 |
+| --- | --- |
+| 縦スクロールバー | オフ |
+| フォントの合字 | オン |
+| タイトルバーの背景色 | エディターに合わせる |
+| 前回の IME 状態を復元 | オフ |
+| コマンドラインと検索で IME を許可 | オン |
+| 半角・直接入力のカーソル色 | Neovim の設定色 |
+| 全角入力のカーソル色 | オレンジ（`#FFB454`） |
+
+ノーマルモードとビジュアルモードでは IME がオフになります。挿入・置換モードに戻ったときに日本語入力を続けたい場合は、「前回の IME 状態を復元」をオンにします。
+
+設定とウィンドウの位置・サイズは `%LOCALAPPDATA%\Madobe\settings.json` に保存されます。
+
+### フォントと行間
+
+フォントと行間は Neovim の `init.lua` で設定します。次の例では、Madobe で Neovim を起動したときだけ Consolas を使い、表示できない文字を Yu Gothic で補います。
+
+```lua
+if vim.g.madobe then
+  vim.opt.guifont = "Consolas:h13,Yu Gothic:h13"
+  vim.opt.linespace = 2
+end
+```
+
+`:h13` は 13 ポイントを表します。フォントごとに異なるサイズも指定できます。既定は Consolas 12 ポイントです。
+
+## PowerShell からの起動
+
+既定の場所にインストールした場合の例です。
 
 ```powershell
-.\bin\madobe.exe
-.\bin\madobe.exe "C:\work\日本語 project\main.lua" "C:\work\日本語 project\test.lua"
-.\bin\madobe.exe .
-.\bin\madobe.exe --clean
-.\bin\madobe.exe -u ".\config\minimal init.lua" +42 ".\src\main.lua"
-.\bin\madobe.exe -p -c "set number" "一つ目.txt" "二つ目.txt"
-.\bin\madobe.exe -- "-draft.txt"
+$madobe = "$env:ProgramFiles\Madobe\madobe.exe"
+& $madobe .                       # 現在のフォルダーを開く
+& $madobe "一つ目.txt" "二つ目.txt"  # :next で次のファイルへ移動
+& $madobe --clean                 # ユーザー設定を読み込まずに起動
 ```
 
-Neovim の起動オプションはファイル名と一緒に指定できます。オプションを指定した場合、設定ファイルや編集対象の相対パスは Madobe を起動したディレクトリが基準です。`-` や `+` で始まるファイル名は `--` の後に指定します。端末にヘルプやバージョンを出力する用途には `nvim.exe --help` や `nvim.exe --version` を使います。
-
-ファイルだけを指定すると、先頭ファイルの親フォルダーが作業ディレクトリになります。先頭にフォルダーを指定した場合はその場所で開きます。複数のファイルは Neovim の引数リストに入り、`:next` で順に開けます。未保存のまま閉じると、画面下部に Neovim の保存確認が出ます。Esc で編集に戻れます。
-
-エクスプローラーから編集画面にファイルをドロップすると、先頭のファイルを表示します。複数選んだファイルはすべて `:ls` のバッファ一覧に入り、`:buffer` で切り替えられます。すでに表示中のファイルはそのウィンドウに移動し、編集中のバッファに未保存の変更があるときは分割して開きます。
-
-終了時にウィンドウの位置、通常時のサイズ、最大化状態を `%LOCALAPPDATA%\Madobe\settings.json` に保存し、次回の起動時に復元します。アップデート時は従来の `window-state.txt` からウィンドウ状態を引き継ぎます。最小化中に閉じた場合は最小化する前の状態で開きます。モニターを取り外した場合は、現在の作業領域に収まる位置に戻ります。
-
-F11 を押すと、タイトルバーとウィンドウ枠が隠れ、現在のモニター全体が編集画面になります。もう一度 F11 を押すと元の位置・サイズ・最大化状態に戻ります。フルスクリーンのまま終了した場合も、次回は切り替え前の表示で開きます。
-
-## 起動済みの Neovim に接続
-
-接続したい Neovim で `:echo v:servername` を実行し、表示されたアドレスを `madobe --server` に渡します。例えばアドレスが `\\.\pipe\work` なら、別の PowerShell から次のように接続できます。
+起動済みの Neovim に接続するには、接続先で `:echo v:servername` を実行し、表示されたアドレスを `--server` に渡します。
 
 ```powershell
-.\bin\madobe.exe --server '\\.\pipe\work'
+& $madobe --server '\\.\pipe\work'
 ```
 
-この名前で待ち受ける Neovim は `nvim --listen '\\.\pipe\work'` で起動できます。TCP で待ち受けている場合は `.\bin\madobe.exe --server 127.0.0.1:7777` のようにホストとポートを指定します。
-
-開いているバッファ、未保存の変更、ウィンドウ分割、キーマップは接続先と共有されます。Madobe の閉じるボタンや Alt+F4 で切断した後も、Neovim は編集状態を保ったまま動き続けます。同じアドレスで再接続できます。Neovim 自体を終了するには `:qa` などを使います。
-
-元の端末画面も開いている場合、Neovim は接続中の画面のうち最も小さい行数・桁数に合わせて表示します。
-
-## マウス操作
-
-縦ホイールは回した量に応じてスクロールします。高精度ホイールの細かい動きは1ノッチ分まで積み上げ、複数ノッチ分をまとめて回したときはその回数を Neovim に渡します。1ノッチあたりの行数は、たとえば `:set mousescroll=ver:2` で2行に設定できます。
-
-編集画面でキーを入力するとマウスポインターが隠れ、マウスを動かすと再表示されます。日本語の変換中も同じ動作です。常に表示するには `:set nomousehide`、元に戻すには `:set mousehide` を使います。
-
-ノーマルモードでマウスが有効なとき、戻るボタン（`<X1Mouse>`）と進むボタン（`<X2Mouse>`）でジャンプ履歴をたどれます。同じ場所で連打すると、押した回数だけ移動します。
-
-既定の割り当ては次のとおりです。`lua/config/madobe_config.lua` で割り当てを変更すると、連打にも反映されます。
-
-```lua
-vim.opt.mouse:append("n")
-vim.keymap.set("n", "<X1Mouse>", "<C-o>", { desc = "ジャンプ履歴を戻る" })
-vim.keymap.set("n", "<X2Mouse>", "<C-i>", { desc = "ジャンプ履歴を進む" })
-```
-
-## 日本語入力
-
-ノーマルモードとビジュアルモードでは、IME をオフにして直接入力に固定します。挿入・置換モードは既定では毎回直接入力で始まり、半角／全角キーで自由に切り替えられます。変換中の Esc は IME の変換取り消しに使えます。
-
-挿入・置換モードに戻ったときに前回の入力状態を復元するには、「Madobe の設定」の「前回の IME 状態を復元」をオンにして保存します。
-
-たとえば、ひらがな入力で `Esc` を押してノーマルモードに戻り、`j` で移動して `A` を押すと、ひらがな入力を再開できます。直接入力で挿入を終えたときは、次回も直接入力です。状態はウィンドウごとに記憶し、起動後の最初の挿入は直接入力で始まります。
-
-`:` のコマンドライン、`/`・`?` の検索、内蔵ターミナルへの入力でも日本語を使えます。コマンドラインと検索を半角に固定するには、「コマンドラインと検索で IME を許可」をオフにして保存します。
-
-変換中はカーソル位置に読みを表示し、変換対象の文節を強調します。未確定文字列の区切りと各文字のセル幅は、起動中の Neovim に非同期で問い合わせます。`ambiwidth` や `setcellwidths()` による指定も字間と候補の表示位置に反映されます。Space で変換し、候補一覧が開いたら矢印キーで選んで Enter で確定します。候補を開くキーやキャンセルの段階は IME の設定に従います。
-
-IME が Windows の候補一覧を公開する場合は、Madobe が現在のページと選択行を描画します。下に収まらない一覧は文節の上に表示します。独自の候補ウィンドウを使う IME には文節の位置を伝え、IME 本来の表示と操作を使います。文字が確定すると Neovim に入力され、`<Esc>` のような文字列もそのまま入力できます。候補データの形式は [Windows の CANDIDATELIST 仕様](https://learn.microsoft.com/ja-jp/windows/win32/api/imm/ns-imm-candidatelist) に対応しています。
-
-## Madobe の設定
-
-タイトルバーの歯車、または `Alt+Space` のシステムメニューから「Madobe の設定」を開けます。表示の変更はその場でプレビューできます。「保存」を押すと表示と日本語入力の設定が `%LOCALAPPDATA%\Madobe\settings.json` に保存されます。「キャンセル」や `Esc` で閉じると元の表示に戻ります。起動済みの Neovim に接続したときも、この PC に保存された設定が使われます。
-
-設定画面は Windows のアプリのライト・ダーク設定とアクセントカラーに合わせて表示します。エディターのタイトルバーは、既定ではエディターの背景色に合わせます。`:colorscheme` や `:highlight Normal` の変更にも追従します。「タイトルバーの背景色」から「固定色を選択…」を選ぶと任意の色に設定できます。
-
-従来の表示・IME 設定用の `vim.g.madobe_*` は設定画面に移りました。Madobe で起動したことを `init.lua` で判定するには `vim.g.madobe` が使えます。
-
-## Neovim の表示設定
-
-`init.lua` でフォント名、ポイントサイズ、追加の行間を指定できます。フォントの既定値は Consolas 12 ポイントです。タブライン、ステータスライン、カーソル形状、マウスは Neovim 側で設定します。
-
-```lua
-vim.opt.guifont = "Consolas:h13,Yu Gothic"
-vim.opt.linespace = 2
-```
-
-Fira Code や Cascadia Code などの合字対応フォントがインストールされていれば、`vim.opt.guifont = "Fira Code:h13"` のように指定すると、同じハイライト内の `=>` や `!=` がフォントの合字で表示されます。カーソル移動・選択・削除は元の文字単位です。合字は既定で有効で、「Madobe の設定」の「フォントの合字」で切り替えられます。
-
-Madobe は `guifont` の候補を左から調べ、必要な字形を持つ最初のフォントを使います。インストール済みの先頭のフォントでセルの大きさを決めます。候補が空か、すべて未インストールの場合は Consolas 12 ポイントを使います。各文字が占めるセル数は Neovim の指定に従います。
-
-最後の候補にだけ `:h` を付けると、`"Cascadia Mono,Yu Gothic:h11"` のように一覧全体のサイズを指定できます。`"Cascadia Mono:h11,Yu Gothic:h10"` のように途中の候補にも `:h` を付けると、指定したサイズが各フォントに適用されます。個別指定で2番目以降の候補の `:h` を省略すると、先頭の有効なフォントのサイズを使います。
-
-起動中は `:set guifont=Consolas:h13,Yu_Gothic` で切り替えられます。フォント名は Windows の登録名を優先し、その名前が見つからないときに `_` を空白として検索します。IME の未確定文字と Madobe が描画する変換候補一覧にも反映されます。
-
-ファイルアイコンや Powerline の区切りなど、Unicode の私用領域の文字は、`guifont` の候補に字形がないときに同梱の FiraMono Nerd Font Mono Regular の字形で補います。そこまでで字形が見つからない文字には、Windows のフォールバックが適用されます。[同梱フォントの出典とライセンス](assets/fonts/NOTICE.txt)
-
-配色やプラグインが指定した波線（`undercurl`）、二重下線（`underdouble`）、点線の下線（`underdotted`）、破線の下線（`underdashed`）、取り消し線（`strikethrough`）を表示します。線の色はハイライトの `sp`（`:highlight` では `guisp`）で指定でき、省略すると文字色を使います。
-
-カーソルの点滅は Neovim の `guicursor` でモード別に設定できます。例えば、次の行を `init.lua` に加えると、挿入モードでは入力が止まってから 700 ミリ秒後に点滅が始まり、400 ミリ秒の消灯と 250 ミリ秒の点灯を繰り返します。3 つの時間のどれかを 0 にすると、そのモードでは常時点灯します。IME 変換中も同じ設定で入力位置が点滅します。
-
-```lua
-vim.opt.guicursor:append("i:ver25-blinkwait700-blinkoff400-blinkon250")
-```
-
-IME を全角に切り替えるとカーソルがオレンジ（`#FFB454`）に、半角に戻すと通常のカーソル色になります。半角カタカナと IME オフは半角色、ひらがな・全角カタカナ・全角英数は全角色を使います。ブロック、縦線、下線、変換中のカーソルに反映されます。
-
-色を変えるには、「Madobe の設定」の「半角・直接入力のカーソル色」「全角入力のカーソル色」で「指定色を選択…」を選びます。片方だけ指定することもできます。
-
-### 縦スクロールバー
-
-縦スクロールバーは既定で無効です。「Madobe の設定」の「縦スクロールバー」をオンにすると、縦にスクロールできるときに右端に表示します。
-
-上下・左右に分割すると、縦にスクロールできる各領域の右端にバーが表示されます。別の領域のバーをドラッグしても、キーボードの入力先はそのままです。左右の分割境界では、バーのすぐ右側をドラッグして分割幅を変更できます。内容が縦に収まる領域ではバーが隠れます。
-
-バーは本文やカーソルの手前に重なり、右端まで文字がある行でもつまみが途切れません。本文の桁数は変わらず、最終列の文字はセルの中央をクリックして選べます。ステータス行やコマンドラインも右端まで使えます。
-
-つまみは配色になじむ細い角丸の線で表示され、ポインターを重ねると太くなります。つまみをドラッグするか、バーの余白をクリックすると、その位置へスクロールします。
+閉じるボタンや `Alt+F4` で切断しても、接続先の Neovim は未保存の変更を保持したまま動き続けます。
 
 ## ビルドとテスト
 
-Windows PowerShell と .NET Framework 4.8 の C# コンパイラーでビルドできます。外部 NuGet パッケージは不要です。
+Windows PowerShell と .NET Framework 4.8 の C# コンパイラーを使います。リポジトリのルートで次のコマンドを実行します。
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\smoke.ps1
 ```
 
-スモークテストは一時ディレクトリに設定を分離して Neovim を起動します。補完の確定後に日本語を再入力し、遅れて IME の候補通知が届いても文字入力と保存確認のキャンセルができることを検証します。候補ページの描画と配置、日本語パス、フォント変更、リサイズ、長い確定文字列、保存、Undo、検索欄への入力も対象です。環境変数 `MADOBE_TEST_BLINK` にインストール済みの `blink.cmp` のフォルダーを指定すると、そのプラグインでも Tab と Enter を使った補完を検証します。
+ビルドしたアプリは `.\bin\madobe.exe` から起動できます。インストーラーの作成には Inno Setup 7 と [build-installer.ps1](build-installer.ps1) を使います。`v<メジャー>.<マイナー>.<パッチ>` 形式のタグを push すると、[GitHub Actions](.github/workflows/release.yml) がインストーラーを公開します。
 
-## インストーラーの配布
+## クレジット
 
-公開したいコミットに `v<メジャー>.<マイナー>.<パッチ>` 形式のタグを付けて push します。たとえば 2.0.1 を公開する場合は、次を実行します。
-
-```powershell
-git tag v2.0.1
-git push origin v2.0.1
-```
-
-GitHub Actions がタグの番号を使って Windows x64 インストーラーをビルドし、同じタグの GitHub Release に EXE を添付して公開します。公開前にビルドを確認するには、GitHub の「Actions」→「Release Windows installer」→「Run workflow」で、確認したいバージョンタグを入力します。
-
-ローカルで同じバージョンをビルドするには、Inno Setup 7 をインストールして次を実行します。
-
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\build-installer.ps1 -Version 2.0.1
-```
-
-出力先は `bin\Madobe-<バージョン>-Setup-x64.exe` です。`-Version` を省略した場合は `app.manifest` のバージョンを使います。コンパイラーを別の場所に置いた場合は `-IsccPath` で `ISCC.exe` を指定できます。
-
-## アイコン
-
-Madobe のアイコンは、Jason Long による [Neovim ロゴ](https://neovim.io/)（[CC BY 3.0](https://creativecommons.org/licenses/by/3.0/)）の「N」を「M」にアレンジしたものです。
+- アプリアイコンは Jason Long による [Neovim ロゴ](https://neovim.io/)（[CC BY 3.0](https://creativecommons.org/licenses/by/3.0/)）の「N」を「M」にアレンジしたものです。
+- 同梱の Madobe Icons は FiraMono Nerd Font Mono Regular をもとにしています。[フォントの出典とライセンス](assets/fonts/NOTICE.txt)
