@@ -190,6 +190,8 @@ namespace Madobe {
         string option = "";
         readonly GridFont bundledIcons = new GridFont(Path.Combine(
             AppDomain.CurrentDomain.BaseDirectory,"fonts","MadobeIcons.otf"));
+        float iconDpi, iconPoints;
+        bool iconsReady;
         readonly bool[] primaryAscii = new bool[4];
         readonly Dictionary<string,Font>[] resolved = {
             new Dictionary<string,Font>(StringComparer.Ordinal), new Dictionary<string,Font>(StringComparer.Ordinal),
@@ -216,7 +218,11 @@ namespace Madobe {
                 configured[i].Rebuild(dpi,points);
                 MaxTextHeight = Math.Max(MaxTextHeight,configured[i].Faces[FontStyle.Regular].Height);
             }
-            bundledIcons.Rebuild(dpi,points);
+            // Register the bundled font only if a configured font cannot
+            // supply a private-use glyph. Keep its size in sync on DPI changes.
+            iconDpi = dpi;
+            iconPoints = points;
+            iconsReady = false;
             foreach (var style in Primary.Faces.Keys) {
                 bool all = true;
                 for (int c=' '; configured.Length > 1 && all && c<127; c++) all = Primary.HasGlyph(style,c);
@@ -230,7 +236,7 @@ namespace Madobe {
         public Font FontFor(FontStyle style,string text,bool asciiRun = false) {
             if (asciiRun || (primaryAscii[(int)style] && text.Length == 1 && text[0] >= ' ' && text[0] < 127))
                 return Primary.Faces[style];
-            if (configured.Length == 1 && (bundledIcons.Faces.Count == 0 || !IsPrivateUse(text)))
+            if (configured.Length == 1 && !IsPrivateUse(text))
                 return Primary.Faces[style];
 
             var cache = resolved[(int)style];
@@ -246,8 +252,14 @@ namespace Madobe {
         Font Resolve(FontStyle style,string text) {
             foreach (var font in configured)
                 if (Covers(font,style,text)) return font.Faces[style];
-            if (bundledIcons.Faces.Count != 0 && IsPrivateUse(text) &&
-                bundledIcons.HasGlyph(style,Char.ConvertToUtf32(text,0))) return bundledIcons.Faces[style];
+            if (IsPrivateUse(text)) {
+                if (!iconsReady) {
+                    bundledIcons.Rebuild(iconDpi,iconPoints);
+                    iconsReady = true;
+                }
+                if (bundledIcons.Faces.Count != 0 && bundledIcons.HasGlyph(style,Char.ConvertToUtf32(text,0)))
+                    return bundledIcons.Faces[style];
+            }
             // TextRenderer applies the Windows fallback when the configured faces lack the cluster.
             return Primary.Faces[style];
         }

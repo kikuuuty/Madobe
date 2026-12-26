@@ -10,6 +10,7 @@ using System.Collections.Concurrent;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Text;
+using System.Runtime.CompilerServices;
 
 namespace Madobe {
     internal sealed class Nvim : IDisposable {
@@ -187,9 +188,15 @@ namespace Madobe {
                 : "接続先の Neovim を更新してサーバーを再起動し、もう一度接続してください。";
             throw new IOException("検出した Neovim は "+detected+" です。Madobe には "+RequiredVersion+" が必要です。"+Environment.NewLine+guide);
         }
-        public async Task<int> AttachUi(int columns,int rows) {
+        public async Task<int> InitializeClient() {
             bool embedded = process != null;
             var info = Call("nvim_get_api_info");
+            // JIT the input path while waiting for the handshake. Otherwise
+            // the first character pays for compilation on both threads.
+            RuntimeHelpers.PrepareDelegate(new Action<Stream,string>(WriteInput));
+            RuntimeHelpers.PrepareDelegate(new Action<string>(Input));
+            RuntimeHelpers.PrepareDelegate(new Action<string>(CommitText));
+            RuntimeHelpers.PrepareDelegate(new Action<string>(End));
             if (!embedded) await WithTimeout(info,5000).ConfigureAwait(false);
             var api = (object[])await info.ConfigureAwait(false);
             var version = (Dictionary<string,object>)((Dictionary<string,object>)api[1])["version"];
@@ -209,8 +216,10 @@ namespace Madobe {
                     end
                 end";
             if (embedded) await Call("nvim_exec_lua",startup,Array.Empty<object>()).ConfigureAwait(false);
-            await Call("nvim_ui_attach",columns,rows,new Dictionary<string,object>{{"rgb",true},{"ext_linegrid",true}}).ConfigureAwait(false);
             return Convert.ToInt32(api[0]);
+        }
+        public Task AttachUi(int columns,int rows) {
+            return Call("nvim_ui_attach",columns,rows,new Dictionary<string,object>{{"rgb",true},{"ext_linegrid",true}});
         }
         public Task DetachUi() { return WithTimeout(Call("nvim_ui_detach"),2000); }
         public void Notify(string method, params object[] args) {

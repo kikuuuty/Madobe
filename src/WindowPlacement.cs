@@ -18,6 +18,11 @@ namespace Madobe {
             return width > 0 && height > 0 && (long)x+width <= Int32.MaxValue && (long)y+height <= Int32.MaxValue;
         } }
 
+        internal bool SameAs(WindowPlacement other) {
+            return x == other.x && y == other.y && width == other.width && height == other.height &&
+                maximized == other.maximized;
+        }
+
         WindowPlacement(Rectangle bounds,bool maximized) {
             x = bounds.X;
             y = bounds.Y;

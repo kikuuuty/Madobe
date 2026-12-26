@@ -87,26 +87,35 @@ namespace Madobe {
         }
 
         internal Preferences SavePreferences(Preferences baseline,Preferences edited) {
-            return Update(PreferencesTimeoutMs,settings => settings.Preferences.MergeChanges(baseline,edited)).Preferences;
+            return Update(PreferencesTimeoutMs,settings => {
+                settings.Preferences.MergeChanges(baseline,edited);
+                return true;
+            }).Preferences;
         }
 
         internal void SaveWindow(WindowPlacement placement) {
             if (!placement.IsValid) return;
-            try { Update(PlacementTimeoutMs,settings => settings.Window = placement); }
-            catch (IOException) { }
-            catch (UnauthorizedAccessException) { }
+            try {
+                Update(PlacementTimeoutMs,settings => {
+                    // Another window may have saved new bounds since startup.
+                    if (settings.Window.HasValue && placement.SameAs(settings.Window.Value)) return false;
+                    settings.Window = placement;
+                    return true;
+                });
+            } catch (IOException) { }
+              catch (UnauthorizedAccessException) { }
         }
 
         internal Mutex OpenMutex() { return new Mutex(false,mutexName); }
 
-        Settings Update(int timeoutMs,Action<Settings> change) {
+        Settings Update(int timeoutMs,Func<Settings,bool> change) {
             using (var mutex = OpenMutex()) {
                 try {
                     if (!mutex.WaitOne(timeoutMs)) throw new IOException("Madobe の設定ファイルは別のウィンドウで使用中です。");
                 } catch (AbandonedMutexException) { }
                 try {
                     var settings = Read();
-                    change(settings);
+                    if (!change(settings)) return settings;
                     Directory.CreateDirectory(Path.GetDirectoryName(path));
                     string temp = path+"."+Guid.NewGuid().ToString("N")+".tmp";
                     try {

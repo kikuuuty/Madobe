@@ -1,6 +1,7 @@
 using System;
 using System.Drawing;
 using System.IO;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -39,11 +40,11 @@ namespace Madobe {
                 previousPlacementFile = Path.Combine(appData,"gnvim","window-state.txt");
             }
             settingsStore = new SettingsStore(settingsFile);
-            var startupSettings = settingsStore.Load();
-            startupPlacement = startupSettings.Window;
             serverAddress = GetServerAddress(arguments);
             directory = StartupDirectory(ref arguments);
             nvimArguments = arguments;
+            // Deserialize settings while the UI thread builds the controls.
+            var loadingSettings = Task.Run(() => settingsStore.Load());
             Text = "Madobe";
             Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
             AutoScaleDimensions = new SizeF(96,96);
@@ -77,7 +78,8 @@ namespace Madobe {
             Deactivate += (o,e) => SetFocus(false);
             LocationChanged += (o,e) => grid.PositionIme();
             startupFallback.Tick += (o,e) => RevealWindow();
-            Shown += (o,e) => Start();
+            var startupSettings = loadingSettings.GetAwaiter().GetResult();
+            startupPlacement = startupSettings.Window;
             ApplyPreferences(startupSettings.Preferences);
         }
 
@@ -174,16 +176,22 @@ namespace Madobe {
             catch (InvalidOperationException) { } // Window closed while an RPC was in flight.
         }
 
-        async void Start() {
+        async Task<int> PrepareNvim() {
+            if (serverAddress == null) nvim.Start(directory,nvimArguments);
+            else await nvim.Connect(serverAddress).ConfigureAwait(false);
+            return await nvim.InitializeClient().ConfigureAwait(false);
+        }
+
+        async void Start(Task<int> client) {
+            if (stopped) return;
             startupFallback.Start();
             grid.Focus();
             try {
-                if (serverAddress == null) nvim.Start(directory,nvimArguments);
-                else await nvim.Connect(serverAddress);
+                channel = await client;
                 if (stopped) return;
                 sentSize = new Size(grid.Columns,grid.Rows);
                 grid.Engine = nvim;
-                channel = await nvim.AttachUi(sentSize.Width,sentSize.Height);
+                await nvim.AttachUi(sentSize.Width,sentSize.Height);
                 if (stopped) return;
                 attached = true;
                 settingsButton.Enabled = true;
@@ -214,6 +222,8 @@ namespace Madobe {
             waitingForFrame = false;
             SetCloak(false);
             if (attached) ResizeGrid();
+            // Show the first GDI frame before preparing the presentation surface.
+            Post(grid.EnableFlipPresentation);
         }
         void DragFilesOver(object sender,DragEventArgs e) {
             e.Effect = attached && !stopped && !confirming && e.Data.GetDataPresent(DataFormats.FileDrop,false)
@@ -236,12 +246,22 @@ namespace Madobe {
 
         protected override void OnLoad(EventArgs e) {
             base.OnLoad(e);
+            // Overlap process startup and RPC negotiation with placement.
+            // Only attach once Shown gives us the restored grid dimensions.
+            var client = PrepareNvim();
+            grid.PrepareInput();
+            // Compile the normal shutdown path while Neovim is still starting.
+            RuntimeHelpers.PrepareDelegate(new Action<string>(Finish));
+            RuntimeHelpers.PrepareDelegate(new Action<string>(CloseEditor));
+            RuntimeHelpers.PrepareDelegate(new CommandKeyHandler(ProcessCmdKey));
+            Shown += (o,args) => Start(client);
             var placement = startupPlacement;
             if (!placement.HasValue || !placement.Value.IsValid)
                 placement = WindowPlacement.ReadLegacy(legacyPlacementFile) ?? WindowPlacement.ReadLegacy(previousPlacementFile);
             if (placement.HasValue) placement.Value.Restore(this);
         }
 
+        delegate bool CommandKeyHandler(ref Message msg,Keys keyData);
         protected override bool ProcessCmdKey(ref Message msg,Keys keyData) {
             if (HasCaption && keyData == (Keys.Alt | Keys.Space)) {
                 OpenCaptionMenu(PointToScreen(new Point(IconBounds.Left,Padding.Top)));
@@ -286,32 +306,52 @@ namespace Madobe {
             nvim.Notify("nvim_ui_try_resize",size.Width,size.Height);
         }
 
-        async void Finish(string error) {
+        void Finish(string error) {
             if (stopped) return;
             stopped = true;
             startupFallback.Stop();
             resize.Stop();
             if (settingsDialog != null && settingsDialog.PendingSave != null)
-                await settingsDialog.PendingSave;
+                FinishAfterSave(settingsDialog.PendingSave,error);
+            else CloseEditor(error);
+        }
+
+        async void FinishAfterSave(Task pending,string error) {
+            await pending;
+            CloseEditor(error);
+        }
+
+        void CloseEditor(string error) {
             if (settingsDialog != null) settingsDialog.Close();
             if (!String.IsNullOrWhiteSpace(error))
                 MessageBox.Show(waitingForFrame ? null : this,error,"Madobe",MessageBoxButtons.OK,MessageBoxIcon.Error);
+            Task save = null;
             if (attached) {
                 var placement = placementBeforeFullscreen ?? WindowPlacement.Capture(this,lastMaximized);
-                await Task.Run(() => settingsStore.SaveWindow(placement));
                 attached = false;
+                save = Task.Run(() => settingsStore.SaveWindow(placement));
             }
-            if (!IsDisposed) Close();
+            // The worker only uses the captured bounds and the settings file.
+            // Let it run during window teardown, then join before the message loop exits.
+            try {
+                if (!IsDisposed) Close();
+            } finally {
+                if (save != null) save.GetAwaiter().GetResult();
+            }
         }
 
-        protected override async void OnFormClosing(FormClosingEventArgs e) {
+        protected override void OnFormClosing(FormClosingEventArgs e) {
             base.OnFormClosing(e);
             if (!attached) return;
             e.Cancel = true;
-            if (stopped) return; // Finish will close after the pending writes complete.
+            if (stopped) return; // Wait for any pending preferences save.
             grid.Focus();
             if (confirming) return;
             confirming = true;
+            ConfirmClose();
+        }
+
+        async void ConfirmClose() {
             if (serverAddress != null) {
                 // Queue the detach after any pending input. Closing the transport also detaches a busy server.
                 try { await nvim.DetachUi(); }

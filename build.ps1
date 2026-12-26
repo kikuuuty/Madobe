@@ -1,6 +1,7 @@
 param(
     [string]$OutputDirectory = (Join-Path $PSScriptRoot 'bin'),
-    [string]$ManifestPath = (Join-Path $PSScriptRoot 'app.manifest')
+    [string]$ManifestPath = (Join-Path $PSScriptRoot 'app.manifest'),
+    [switch]$PerformanceTest
 )
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
@@ -14,6 +15,10 @@ $options = @('/nologo', '/target:winexe', '/platform:x64', '/optimize+', '/unsaf
     "/reference:$wpf\PresentationCore.dll", "/reference:$wpf\WindowsBase.dll",
     "/win32manifest:$ManifestPath", "/win32icon:$root\src\madobe.ico", "/resource:$root\src\vertical_scrollbar.lua,Madobe.vertical_scrollbar.lua",
     "/out:$out\madobe.exe")
+if ($PerformanceTest) {
+    $options += '/main:Madobe.EditorWindow'
+    $sources = @($sources) + (Join-Path $root 'tests\PerformanceWindow.cs')
+}
 & $compiler @options @sources
 if ($LASTEXITCODE -ne 0) { throw 'Compilation failed.' }
 Copy-Item -LiteralPath (Join-Path $root 'app.config') -Destination (Join-Path $out 'madobe.exe.config') -Force

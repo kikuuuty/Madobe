@@ -871,6 +871,7 @@ namespace Madobe {
                     if (name == "redraw") batches.Enqueue(args);
                 };
                 n.Start(dir,path,second);
+                Check(n.InitializeClient().Wait(5000),"initialize the GUI client before attaching");
                 Check(n.AttachUi(80,24).Wait(5000),"attach the GUI");
                 Until(() => Convert.ToInt32(Eval(n,"return vim.v.vim_did_enter")) == 1,"Neovim finished startup");
                 CursorColors(new object[]{"#0080FF","#FF8040"});
@@ -1532,6 +1533,25 @@ namespace Madobe {
                     Check(attempt.Result < 1000 && !store.Load().Window.HasValue,
                         "skip automatic placement save promptly when another writer owns the settings lock");
                 } finally { mutex.ReleaseMutex(); }
+
+                store.SaveWindow(placement);
+                File.SetLastWriteTimeUtc(path,DateTime.UtcNow.AddDays(-1));
+                var unchanged = File.GetLastWriteTimeUtc(path);
+                store.SaveWindow(placement);
+                Check(File.GetLastWriteTimeUtc(path) == unchanged,
+                    "avoid rewriting settings for an unchanged placement");
+
+                // A second window can save different bounds and preferences before this one closes.
+                var other = new SettingsStore(path);
+                form.Left += 15;
+                var moved = WindowPlacement.Capture(form,false);
+                other.SaveWindow(moved);
+                other.SavePreferences(defaults,new Preferences { VerticalScrollbar=true });
+                Check(store.Load().Window.Value.SameAs(moved),"save changed window coordinates");
+                store.SaveWindow(placement);
+                var latest = store.Load();
+                Check(latest.Window.Value.SameAs(placement) && latest.Preferences.VerticalScrollbar,
+                    "restore the last closing window's placement while retaining another window's preferences");
             }
 
             CheckDamagedSettings(path,"{\"preferences\":{\"ligatures\":false},\"window\":{\"width\":");
@@ -1755,10 +1775,71 @@ namespace Madobe {
                 style["background"] = 0x386547;
                 foreach (var view in new[]{grid,reference}) GridEvent(view,"hl_attr_define",1,style);
                 expect(new[]{d,a,b,c},"refresh cached Japanese rows when a highlight ID is redefined");
+
+                // Move two rows at once, then reuse their glyphs at different
+                // columns. The direct one-row renderer is the pixel reference.
+                var e = cells(0,new[]{"本","","日","","か\u3099","","日",""});
+                var f = cells(0,new[]{"日","","本","","日","","か\u3099",""});
+                GridEvent(grid,"grid_scroll",1,0,4,0,8,-2,0);
+                GridEvent(grid,"grid_line",1,0,0,e);
+                GridEvent(grid,"grid_line",1,1,0,f);
+                expect(new[]{e,f,d,a},"reuse wide cells while scrolling several rows toward the start");
+                style["undercurl"] = false;
+                foreach (var view in new[]{grid,reference}) GridEvent(view,"hl_attr_define",1,style);
+                var g = cells(1,new[]{"か\u3099","","日","","日","","本",""});
+                GridEvent(grid,"grid_line",1,0,0,g);
+                expect(new[]{g,f,d,a},"keep wide glyph colors and the last cell background after a style change");
+                GridEvent(grid,"grid_resize",1,8,2);
+                using (var image = Snapshot(grid))
+                    Check(image.GetPixel(0,image.Height-1).ToArgb() == grid.BackColor.ToArgb(),
+                        "clear unused space below cached rows after a grid resize");
             }
         }
 
         [DllImport("gdi32")] static extern uint GetPixel(IntPtr dc,int x,int y);
+        static void InputDamage(bool enableFlip) {
+            using (var frame = new Form { ShowInTaskbar=false, Opacity=0 })
+            using (var grid = new EditorGrid()) {
+                frame.Controls.Add(grid);
+                frame.Show();
+                int cw = grid.CellSize.Width, ch = grid.CellSize.Height;
+                grid.Size = frame.ClientSize = new Size(10*cw,6*ch);
+                GridEvent(grid,"grid_resize",1,10,6);
+                GridEvent(grid,"grid_line",1,0,0,Array.ConvertAll(new[]{"日","","本","","=",">"},t => new object[]{t,0}));
+                GridEvent(grid,"grid_cursor_goto",1,0,5);
+                GridEvent(grid,"flush");
+                grid.Refresh();
+                if (enableFlip) {
+                    grid.EnableFlipPresentation();
+                    grid.Update();
+                    grid.Refresh(); // Creating the presentation window can invalidate the grid.
+                }
+                var areas = new List<Rectangle>();
+                grid.Paint += (sender,e) => areas.Add(e.ClipRectangle);
+                GridEvent(grid,"grid_line",1,0,5,new object[]{new object[]{"!",0}});
+                GridEvent(grid,"grid_cursor_goto",1,0,6);
+                GridEvent(grid,"grid_line",1,4,0,new object[]{new object[]{"1",0}});
+                GridEvent(grid,"flush");
+                grid.Update();
+                Check(areas.Count == 2 && areas.Contains(new Rectangle(4*cw,0,6*cw,ch)) &&
+                    areas.Contains(new Rectangle(0,4*ch,10*cw,ch)),
+                    "repaint the possible ligature and status line without repainting preceding wide glyphs " + String.Join(", ",areas));
+                areas.Clear();
+                grid.Width -= cw;
+                grid.Invalidate(new Rectangle(0,0,cw,ch));
+                grid.Update();
+                Check(areas.Count == 1 && areas[0] == grid.ClientRectangle,
+                    "initialize the entire resized surface before presenting another edit " + String.Join(", ",areas));
+                grid.Refresh();
+                areas.Clear();
+                GridEvent(grid,"grid_line",1,0,6,new object[]{new object[]{"a",0}});
+                GridEvent(grid,"flush");
+                grid.Update();
+                Check(areas.Count == 1 && areas[0] == new Rectangle(4*cw,0,5*cw,ch),
+                    "resume partial input updates after resizing the presentation surface " + String.Join(", ",areas));
+            }
+        }
+
         static void PresentationDamage() {
             using (var frame = new Form { ShowInTaskbar=false, Opacity=0 })
             using (var panel = new Panel { Size=new Size(96,70) })
@@ -1770,8 +1851,7 @@ namespace Madobe {
                     Check(e.ClipRectangle == panel.ClientRectangle,"initialize the entire presentation bitmap");
                     e.Graphics.Clear(Color.SteelBlue);
                 })) {
-                    Console.WriteLine("SKIP retained presentation bitmap (window presentation unavailable)");
-                    return;
+                    throw new Exception("Cannot present the initial GDI frame");
                 }
                 var damage = new Rectangle(16,12,20,18);
                 panel.Invalidate(damage);
@@ -1782,6 +1862,38 @@ namespace Madobe {
                     finally { e.Graphics.ReleaseHdc(dc); }
                     e.Graphics.FillRectangle(Brushes.Tomato,damage);
                 }),"present a partial frame");
+                using (var graphics = panel.CreateGraphics()) {
+                    IntPtr dc = graphics.GetHdc();
+                    try {
+                        Check(GetPixel(dc,damage.Left,damage.Top) == ColorTranslator.ToWin32(Color.Tomato) &&
+                            GetPixel(dc,damage.Right,damage.Top) == ColorTranslator.ToWin32(Color.SteelBlue),
+                            "copy the damaged pixels to the window without changing adjacent pixels");
+                    } finally { graphics.ReleaseHdc(dc); }
+                }
+                var first = new Rectangle(4,2,40,6);
+                var status = new Rectangle(50,52,30,9);
+                panel.Invalidate(first);
+                panel.Invalidate(status);
+                var areas = new List<Rectangle>();
+                Check(presenter.PaintWindow(panel,e => {
+                    areas.Add(e.ClipRectangle);
+                    e.Graphics.FillRectangle(Brushes.Gold,e.ClipRectangle);
+                }) && areas.Count == 2 && areas.Contains(first) && areas.Contains(status),
+                    "paint disjoint input and status line rectangles separately");
+                using (var graphics = panel.CreateGraphics()) {
+                    IntPtr dc = graphics.GetHdc();
+                    try {
+                        Check(GetPixel(dc,first.Left,first.Top) == ColorTranslator.ToWin32(Color.Gold) &&
+                            GetPixel(dc,status.Left,status.Top) == ColorTranslator.ToWin32(Color.Gold) &&
+                            GetPixel(dc,damage.Left,damage.Top) == ColorTranslator.ToWin32(Color.Tomato),
+                            "copy both disjoint rectangles and preserve pixels between them");
+                    } finally { graphics.ReleaseHdc(dc); }
+                }
+                areas.Clear();
+                for (int i=0; i<9; i++) panel.Invalidate(new Rectangle(0,2*i,20,1));
+                Check(presenter.PaintWindow(panel,e => areas.Add(e.ClipRectangle)) &&
+                    areas.Count == 1 && areas[0] == new Rectangle(0,0,20,17),
+                    "fall back to the bounding rectangle for fragmented damage");
                 panel.Width += 10;
                 panel.Invalidate(damage);
                 Check(presenter.PaintWindow(panel,e => {
@@ -1873,6 +1985,10 @@ namespace Madobe {
                 using (var japanese = WindowsFamily("Yu Gothic"))
                     Check(japanese != null && fonts.FontFor(FontStyle.Regular,"か\u3099").Name == japanese.Name,
                         "select one fallback for a base character and combining mark");
+                float iconSize = fonts.FontFor(FontStyle.Regular,"\uf07b").Size;
+                fonts.Rebuild(144);
+                Check(Math.Abs(fonts.FontFor(FontStyle.Regular,"\uf07b").Size-1.5f*iconSize) < 0.01f,
+                    "rebuild the bundled icon font at the new DPI on first use");
             }
 
             string config = Path.Combine(dir,"icon-fallback.lua");
@@ -2399,7 +2515,8 @@ namespace Madobe {
                         }
                         else {
                             SettingsPersistence(args[0]); StartupErrors(args[0]); StartupPresentation(args[0]); ChangeGuiSettings(args[0]); Scrollbars(args[0]);
-                            CachedRowScrolling(); JapaneseRowPixels(); PresentationDamage(); ProgrammingLigatures(args[0]);
+                            CachedRowScrolling(); JapaneseRowPixels(); InputDamage(false); InputDamage(true);
+                            PresentationDamage(); ProgrammingLigatures(args[0]);
                             AttachToServer(args[0]); FontFamilyNames(); Candidates(); Editor(args[0]); IconFallback(args[0]);
                             StartupArguments(args[0]); DropAndPlacement(args[0]);
                         }

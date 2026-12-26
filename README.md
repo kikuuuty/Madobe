@@ -79,6 +79,59 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\smoke.ps1
 
 ビルドしたアプリは `.\bin\madobe.exe` から起動できます。インストーラーの作成には Inno Setup 7 と [build-installer.ps1](build-installer.ps1) を使います。
 
+### パフォーマンステスト
+
+#### 変更前の Madobe と比較する
+
+初回は基準にしたいソースで `-SaveBaseline` を実行します。以後は機能追加やバグ修正の後に `-CompareBaseline` を実行します。毎回、作業中のソースから計測用の実行ファイルを一時フォルダーにビルドします。
+
+```powershell
+# 初回、または意図的に基準を更新するときだけ実行
+powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\performance.ps1 -SaveBaseline
+
+# 変更後に実行
+powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\performance.ps1 -CompareBaseline
+```
+
+基準はこのPCの `bin\performance-baseline.json` に保存します。比較では更新しません。`-BaselinePath` で保存先を変更でき、`-CsvPath .\bin\samples.csv` で個別の計測値を残せます。PC、Neovim のバージョン、画面設定、行列数、計測回数が基準と異なるときは比較を中止します。
+
+このモードには Visual Studio の C++ x64 ビルドツールと Windows SDK、DXGI Desktop Duplication が使える横向きのプライマリ画面が必要です。テストウィンドウが最前面で開閉するので、計測中は他の操作を控えてください。画面画像は保存しません。
+
+| 項目 | 計測方法 | 中央値の許容幅の下限 |
+| --- | --- | ---: |
+| Startup | プロセスの起動開始から、先頭行の目印がデスクトップに現れるまで | 10 ms |
+| FirstKey | 最初の `x` のキー押下メッセージから、文字の背景色が画面に反映されるまで | 3 ms |
+| ASCII / Japanese | 同じ方法で `a` と `あ` を各10文字。日本語は `j` を `あ` に割り当て、IME 変換は除外 | 2 ms |
+| Exit | 終了キーを送ってからプロセス終了まで | 4 ms |
+| ScrollASCII / ScrollJapanese | 全画面で3行ずつスクロールし、先頭行の番号を検証して描画処理が戻るまで | 1 ms |
+
+起動から終了までをウォームアップ後に10回、スクロールは英字・日本語それぞれ16回のウォームアップ後に96回測ります。スクロールは描画完了ごとに次の操作を送り、デスクトップへの反映は待ちません。
+
+中央値が基準から **15% と表の下限の両方を超えて増加** すると `FAIL` になります。P95 は40件以上ある項目で、25% と表の下限の2倍を両方超えた場合に判定します。40件未満の P95 は参考値（`INFO`）です。1つでも `FAIL` があれば終了コードは非ゼロです。負荷の影響が考えられるときは、基準を上書きせずに同じ条件でもう一度比較してください。
+
+判定処理だけをテストする場合は `powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\performance-baseline-test.ps1` を実行します。
+
+#### コンソール版 Neovim と比較する
+
+Windows のデスクトップで次のコマンドを実行すると、Madobe とコンソール版 Neovim の応答時間を比較できます。計測中は Madobe のウィンドウが繰り返し開閉します。ウィンドウを操作せずにお待ちください。
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\performance.ps1
+```
+
+| 項目 | 計測区間 |
+| --- | --- |
+| Startup | プロセスの起動開始から、先頭行にテスト用の文字列が表示されるまで |
+| FirstKey | 挿入モードで最初の `x` を送ってから、表示に反映されるまで |
+| ASCII / Japanese | 続けて `a` と `あ` を各10回、一文字ずつ送ってから表示に反映されるまで |
+| Exit | `:qa!` に割り当てたキーを送ってから、起動したプロセスが終了するまで |
+
+両方で同じ `nvim.exe` を `--clean -i NONE -n` で起動し、表示の行数と列数を揃えます。計測用のビルドと設定は一時フォルダーに作成します。各1回のウォームアップ後、先に起動する側を交互に入れ替えて10組を測ります。
+
+結果は中央値と95パーセンタイル（P95）をミリ秒で表示します。目標は全項目で `Ratio`（Madobe の中央値 ÷ コンソール版の中央値）が **1 以下**になることです。`-Check` を付けると、1項目でも目標を超えた場合にテストが失敗します。`-Rounds 20` で組数、`-Samples 8` で各文字の入力回数を変更でき、`-CsvPath .\performance.csv` で個々の計測値を保存できます。
+
+Madobe は描画処理が戻った後、コンソール版は専用の非表示 Windows コンソールの画面バッファを読み取った時点で文字列を確認します。端末の描画負荷や計測方法に差があるため、比率はこの環境での目安です。IME の変換時間やモニターに実際に映るまでの時間は含みません。
+
 ### リリース
 
 `v<メジャー>.<マイナー>.<パッチ>` 形式のタグを push すると、[GitHub Actions](.github/workflows/release.yml) がインストーラーと日本語のリリースノートを公開します。手動実行では公開せず、実行結果の「Summary」で本文を確認できます。
