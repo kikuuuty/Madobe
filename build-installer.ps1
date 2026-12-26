@@ -40,6 +40,9 @@ try {
     $manifestPath = Join-Path $stage 'app.manifest'
     $manifest.Save($manifestPath)
     & "$PSScriptRoot\build.ps1" -OutputDirectory $stage -ManifestPath $manifestPath | Out-Host
+    if ((Get-Item -LiteralPath "$stage\madobe.exe").VersionInfo.FileVersion -ne $manifest.assembly.assemblyIdentity.version) {
+        throw 'Madobe file version does not match the installer.'
+    }
     & $IsccPath /Q "/DStageDir=$stage" "/DAppVersion=$appVersion" "/O$stage" "$PSScriptRoot\installer\Madobe.iss"
     if ($LASTEXITCODE -ne 0) { throw "Installer compilation failed (exit $LASTEXITCODE)." }
     $name = "Madobe-$appVersion-Setup-x64.exe"

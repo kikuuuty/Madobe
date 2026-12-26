@@ -1,6 +1,7 @@
 using System;
 using System.Drawing;
 using System.IO;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
@@ -19,6 +20,9 @@ namespace Madobe {
         internal event Action<Preferences> Preview;
         internal Task PendingSave { get; private set; }
         internal Preferences SavedPreferences { get; private set; }
+        internal UpdateInstaller PendingUpdate { get; private set; }
+        readonly CancellationTokenSource updateCancellation = new CancellationTokenSource();
+        UpdateRelease available;
 
         internal SettingsDialog(Preferences preferences,Color editorBackground,Color editorForeground,Func<Preferences,Preferences> savePreferences) {
             this.savePreferences = savePreferences;
@@ -56,6 +60,10 @@ namespace Madobe {
                 editorForeground,value => edited.HalfWidthCursor = value);
             AddColor("\uE8AC","全角入力のカーソル色","既定のオレンジ","指定色",edited.FullWidthCursor,
                 EditorGrid.DefaultFullWidthCursor,value => edited.FullWidthCursor = value);
+            AddHeading("アップデート");
+            var update = new UpdateRow(this);
+            update.Click += async (sender,e) => await UpdateAsync(update,updateCancellation.Token);
+            AddRow(update);
 
             var save = new ActionButton(this,true) { Name="SaveSettings",Text="保存" };
             var cancel = new ActionButton(this,false) { Name="CancelSettings",Text="キャンセル",DialogResult=DialogResult.Cancel };
@@ -84,6 +92,7 @@ namespace Madobe {
         protected override void Dispose(bool disposing) {
             base.Dispose(disposing);
             if (disposing) {
+                updateCancellation.Dispose();
                 body.Dispose();
                 heading.Dispose();
                 icons.Dispose();
@@ -91,11 +100,50 @@ namespace Madobe {
             }
         }
 
-        async Task SaveAsync() {
+        async Task UpdateAsync(UpdateRow row,CancellationToken token) {
+            row.Enabled = false;
+            var save = (Button)AcceptButton;
+            UpdateInstaller installer = null;
+            try {
+                if (available == null) {
+                    row.SetStatus("GitHub Releases に接続しています","確認中…");
+                    available = await UpdateRelease.CheckAsync(token);
+                    if (token.IsCancellationRequested) return;
+                    if (available == null) row.SetStatus("最新バージョンです","再確認");
+                    else row.SetStatus("バージョン "+available.Version+" が利用できます","更新して再起動");
+                    return;
+                }
+                if (MessageBox.Show(this,"Madobe "+available.Version+" に更新しますか？\n\n"+
+                    "設定を保存して Madobe を終了し、管理者権限で新版をインストールします。再起動後にファイルや接続は復元されません。\n\n"+
+                    "他の Madobe ウィンドウは先に閉じてください。","Madobe のアップデート",
+                    MessageBoxButtons.OKCancel,MessageBoxIcon.Information,MessageBoxDefaultButton.Button2) != DialogResult.OK) return;
+                save.Enabled = false;
+                row.SetStatus("バージョン "+available.Version+" を取得しています","ダウンロード中…");
+                string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+                installer = await available.DownloadAsync(Path.Combine(local,"Madobe","Updates"),token);
+                if (token.IsCancellationRequested) return;
+                PendingSave = SaveAsync(installer);
+                await PendingSave;
+                if (PendingUpdate == null) row.SetStatus("設定を保存できませんでした","更新して再起動");
+            } catch (Exception ex) {
+                if (token.IsCancellationRequested) return;
+                string message = available == null ? "更新を確認できませんでした" : "アップデートに失敗しました";
+                available = null;
+                row.SetStatus(message,"再確認");
+                string reason = ex is OperationCanceledException ? "接続がタイムアウトしました。" : ex.Message;
+                MessageBox.Show(this,message+"。\n"+reason,"Madobe",MessageBoxButtons.OK,MessageBoxIcon.Error);
+            } finally {
+                if (installer != null && PendingUpdate == null) installer.Dispose();
+                if (!token.IsCancellationRequested) row.Enabled = save.Enabled = true;
+            }
+        }
+
+        async Task SaveAsync(UpdateInstaller installer=null) {
             var snapshot = edited.Copy();
             Enabled = false;
             try {
                 SavedPreferences = await Task.Run(() => savePreferences(snapshot));
+                PendingUpdate = installer;
                 DialogResult = DialogResult.OK;
             } catch (IOException ex) { ShowSaveError(ex); }
               catch (UnauthorizedAccessException ex) { ShowSaveError(ex); }
@@ -110,6 +158,7 @@ namespace Madobe {
             base.OnFormClosing(e);
             // Once the write starts, Cancel must not report that the edits were discarded.
             if (PendingSave != null && !PendingSave.IsCompleted) e.Cancel = true;
+            if (!e.Cancel) updateCancellation.Cancel();
         }
 
         protected override void OnLoad(EventArgs e) {
@@ -127,8 +176,11 @@ namespace Madobe {
             int inset = 18 * DeviceDpi / 96;
             int left = Owner.Right-Width-inset;
             if (Width+inset > Owner.Width) left = Owner.Left+(Owner.Width-Width)/2;
+            int top = Owner.Top+(Owner.Height-Height)/2;
+            int belowCaption = Owner.PointToScreen(new Point(0,Owner.Padding.Top)).Y+inset;
+            if (belowCaption+Height <= area.Bottom) top = Math.Max(top,belowCaption);
             Location = new Point(Math.Max(area.Left,Math.Min(area.Right-Width,left)),
-                Math.Max(area.Top,Math.Min(area.Bottom-Height,Owner.Top+(Owner.Height-Height)/2)));
+                Math.Max(area.Top,Math.Min(area.Bottom-Height,top)));
         }
 
         void AddHeading(string text) {

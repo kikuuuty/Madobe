@@ -1,5 +1,7 @@
 [Setup]
 AppId=kikuuuty.Madobe
+AppMutex=kikuuuty.Madobe.Running
+SetupMutex=kikuuuty.Madobe.Setup
 AppName=Madobe
 AppVersion={#AppVersion}
 AppPublisher=kikuuuty
@@ -36,3 +38,10 @@ Name: "{autoprograms}\Madobe"; Filename: "{app}\madobe.exe"; WorkingDir: "%USERP
 
 [Run]
 Filename: "{autoprograms}\Madobe.lnk"; Description: "{cm:LaunchProgram,Madobe}"; Flags: shellexec postinstall skipifdoesntexist skipifsilent
+Filename: "{autoprograms}\Madobe.lnk"; Flags: shellexec runasoriginaluser nowait skipifdoesntexist; Check: IsUpdate
+
+[Code]
+function IsUpdate: Boolean;
+begin
+  Result := WizardSilent and (ExpandConstant('{param:MADOBEUPDATE|0}') = '1');
+end;

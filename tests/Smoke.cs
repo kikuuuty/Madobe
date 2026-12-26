@@ -10,6 +10,7 @@ using System.Text;
 using System.Threading;
 using System.Windows.Forms;
 
+[assembly: System.Reflection.AssemblyFileVersion("2.9.9.0")]
 namespace Madobe {
     internal static class Smoke {
         static void Check(bool ok,string name) {
@@ -1495,6 +1496,52 @@ namespace Madobe {
             return fields.Controls.OfType<CheckBox>().Single(control => control.AccessibleName.StartsWith(label,StringComparison.Ordinal));
         }
 
+        static UpdateRelease ParseUpdate(string json,string current) {
+            using (var input = new MemoryStream(Encoding.UTF8.GetBytes(json)))
+                return UpdateRelease.Parse(input,new Version(current));
+        }
+
+        static void Updates(string dir) {
+            const string hash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+            const string json = "{\"tag_name\":\"v2.10.0\",\"draft\":false,\"prerelease\":false,\"assets\":["+
+                "{\"name\":\"Madobe-2.10.0-Setup-x64.exe\",\"state\":\"uploaded\",\"size\":3,\"digest\":\"sha256:"+hash+"\"}]}";
+            Check(UpdateRelease.Current == new Version(2,9,9),"read the release version from the running executable");
+            var release = ParseUpdate(json,UpdateRelease.Current.ToString());
+            Check(release.Version == new Version(2,10,0) && ParseUpdate(json,"2.10.0") == null && ParseUpdate(json,"3.0.0") == null,
+                "offer only newer releases using numeric version comparison");
+            foreach (string invalid in new[]{json.Replace("false","true"),json.Replace("v2.10.0","v2.10.0-beta"),
+                json.Replace("Setup-x64","Setup-arm64"),json.Replace(hash,""),json.Replace("uploaded","open")}) {
+                try { ParseUpdate(invalid,"2.9.9"); throw new Exception("accepted an invalid release"); }
+                catch (InvalidDataException) { }
+            }
+            string cache = Path.Combine(dir,"updates");
+            var bytes = Encoding.ASCII.GetBytes("abc");
+            foreach (string invalid in new[]{"ab","abd"}) {
+                try { release.Stage(Encoding.ASCII.GetBytes(invalid),cache); throw new Exception("accepted corrupt update"); }
+                catch (InvalidDataException) { }
+            }
+            Check(!Directory.GetFiles(cache).Any(),"reject invalid release metadata, size or SHA-256 without leaving an installer");
+            using (var frame = new EditorWindow(new[]{"--clean"},Path.Combine(dir,"update-state.json"))) {
+                var n = ShowTestWindow(frame).Engine;
+                Eval(n,"vim.api.nvim_set_current_line('unsaved')");
+                frame.CloseForUpdate(release.Stage(bytes,cache));
+                PumpUntil(() => (string)((Dictionary<string,object>)Rpc(n,"nvim_get_mode"))["mode"] == "r?",
+                    "let Neovim prompt before updating with unsaved changes");
+                n.Input("<Esc>");
+                PumpUntil(() => frame.PendingUpdate == null,"cancel the update when the user cancels closing");
+                Check(!Directory.GetFiles(cache).Any() && (bool)Eval(n,"return vim.bo.modified"),
+                    "remove the staged installer and preserve unsaved edits");
+                Eval(n,"vim.bo.modified=false");
+                using (var installer = release.Stage(bytes,cache)) {
+                    try { File.Delete(Directory.GetFiles(cache).Single()); throw new Exception("verified file was not locked"); }
+                    catch (IOException) { }
+                    frame.CloseForUpdate(installer);
+                    PumpUntil(() => frame.IsDisposed,"finish closing before handing off the update");
+                    Check(frame.PendingUpdate == installer,"keep the verified installer for launch on normal exit");
+                }
+            }
+        }
+
         static void SettingsPersistence(string dir) {
             string path = Path.Combine(dir,"preferences.json");
             var store = new SettingsStore(path);
@@ -1602,6 +1649,9 @@ namespace Madobe {
                 Eval(n,"vim.cmd('normal! gg')");
                 int win = Convert.ToInt32(Eval(n,"return vim.api.nvim_get_current_win()"));
                 EditGuiSettings(frame,gear,false,dialog => {
+                    var update = (Button)dialog.Controls.Find("CheckForUpdates",true).Single();
+                    Check(update.Enabled && update.AccessibleName.Contains("更新を確認") && update.Text.Contains(UpdateRelease.Current.ToString()),
+                        "show the running version and update action in settings");
                     SettingCheckBox(dialog,"縦スクロールバー").Checked = true;
                     PumpUntil(() => BarFor(grid,win) != null && (bool)Eval(n,observer),"preview the scrollbar without restarting");
                     SettingCheckBox(dialog,"コマンドライン").Checked = false;
@@ -2514,7 +2564,7 @@ namespace Madobe {
                             MousePointer(args[0]);
                         }
                         else {
-                            SettingsPersistence(args[0]); StartupErrors(args[0]); StartupPresentation(args[0]); ChangeGuiSettings(args[0]); Scrollbars(args[0]);
+                            SettingsPersistence(args[0]); Updates(args[0]); StartupErrors(args[0]); StartupPresentation(args[0]); ChangeGuiSettings(args[0]); Scrollbars(args[0]);
                             CachedRowScrolling(); JapaneseRowPixels(); InputDamage(false); InputDamage(true);
                             PresentationDamage(); ProgrammingLigatures(args[0]);
                             AttachToServer(args[0]); FontFamilyNames(); Candidates(); Editor(args[0]); IconFallback(args[0]);

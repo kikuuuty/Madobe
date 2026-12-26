@@ -23,6 +23,7 @@ namespace Madobe {
         readonly WindowPlacement? startupPlacement;
         Preferences currentPreferences;
         SettingsDialog settingsDialog;
+        internal UpdateInstaller PendingUpdate { get; private set; }
         int channel, scrollbarGeneration;
         WindowPlacement? placementBeforeFullscreen;
         bool lastMaximized;
@@ -163,11 +164,20 @@ namespace Madobe {
                     PreviewAppearance(baseline);
                     dialog.ShowDialog(this);
                 } finally { settingsDialog = null; }
-                if (stopped || IsDisposed) return;
+                if (stopped || IsDisposed) {
+                    if (dialog.PendingUpdate != null) dialog.PendingUpdate.Dispose();
+                    return;
+                }
                 if (dialog.SavedPreferences != null) ApplyPreferences(dialog.SavedPreferences);
                 else PreviewAppearance(currentPreferences);
                 grid.Focus();
+                if (dialog.PendingUpdate != null) CloseForUpdate(dialog.PendingUpdate);
             }
+        }
+
+        internal void CloseForUpdate(UpdateInstaller update) {
+            PendingUpdate = update;
+            Close();
         }
 
         void Post(Action action) {
@@ -367,6 +377,12 @@ namespace Madobe {
                     MessageBox.Show(this,ex.Message,"Madobe",MessageBoxButtons.OK,MessageBoxIcon.Information);
             } finally {
                 confirming = false;
+                // A cancelled :confirm qall returns to editing. On exit the RPC
+                // ends with the transport, before the Stopped callback reaches us.
+                if (PendingUpdate != null && !nvim.HasEnded) {
+                    PendingUpdate.Dispose();
+                    PendingUpdate = null;
+                }
                 if (!stopped && !IsDisposed) Text = editorTitle;
             }
         }
@@ -417,7 +433,16 @@ namespace Madobe {
         [STAThread] static void Main(string[] args) {
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
-            try { Application.Run(new EditorWindow(args)); }
+            try {
+                EditorWindow window;
+                using (var running = new System.Threading.Mutex(false,"kikuuuty.Madobe.Running")) {
+                    window = new EditorWindow(args);
+                    Application.Run(window);
+                }
+                using (var update = window.PendingUpdate) {
+                    if (update != null) update.Launch();
+                }
+            }
             catch (Exception ex) { MessageBox.Show(ex.Message,"Madobe",MessageBoxButtons.OK,MessageBoxIcon.Error); }
         }
     }

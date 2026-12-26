@@ -180,6 +180,36 @@ namespace Madobe {
             }
         }
 
+        sealed class UpdateRow : Button {
+            readonly SettingsDialog owner;
+            string note,action;
+
+            internal UpdateRow(SettingsDialog owner) {
+                this.owner = owner;
+                Name = "CheckForUpdates";
+                Text = "Madobe "+UpdateRelease.Current;
+                SetStatus("GitHub で最新版を確認します","更新を確認");
+            }
+
+            internal void SetStatus(string status,string button) {
+                note = status;
+                action = button;
+                AccessibleName = Text+"、"+note+"、"+action;
+                Invalidate();
+            }
+
+            protected override void OnPaint(PaintEventArgs e) {
+                var g = e.Graphics;
+                var p = owner.theme;
+                int w = owner.Px(160), h = owner.Px(34);
+                var box = new Rectangle(Width-owner.Px(16)-w,(Height-h)/2,w,h);
+                owner.DrawRow(g,this,"\uE895",note,box.Left);
+                Box(g,box,owner.Px(4),p.Control,p.Outline);
+                TextRenderer.DrawText(g,action,Font,box,Enabled ? p.Text : p.Secondary,Center);
+                if (Focused && ShowFocusCues) ControlPaint.DrawFocusRectangle(g,Rectangle.Inflate(box,2,2),p.Text,p.Surface);
+            }
+        }
+
         sealed class ActionButton : Button {
             readonly SettingsDialog owner;
             readonly bool primary;

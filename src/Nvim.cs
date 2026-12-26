@@ -19,6 +19,7 @@ namespace Madobe {
         Process process;
         IDisposable connection;
         int sequence, ended;
+        internal bool HasEnded { get { return Volatile.Read(ref ended) != 0; } }
         public event Action<string,object[]> Notification;
         public event Action<string> Stopped;
         string lastError = "";
