@@ -1,3 +1,4 @@
+param([switch]$CaptionOnly)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 $temp = Join-Path ([IO.Path]::GetTempPath()) ('madobe-test-' + [Guid]::NewGuid().ToString('N'))
@@ -10,11 +11,16 @@ try {
     $fonts = Join-Path $temp 'fonts'
     [IO.Directory]::CreateDirectory($fonts) | Out-Null
     Copy-Item -LiteralPath "$root\assets\fonts\MadobeIcons.otf" -Destination $fonts
-    & $csc /nologo /target:exe /main:Madobe.Smoke /unsafe /utf8output /codepage:65001 "/win32manifest:$root\app.manifest" /r:System.Windows.Forms.dll /r:System.Drawing.dll `
+    & $csc /nologo /target:exe /main:Madobe.Smoke /unsafe /utf8output /codepage:65001 "/win32manifest:$root\app.manifest" /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Runtime.Serialization.dll `
         "/r:$wpf\PresentationCore.dll" "/r:$wpf\WindowsBase.dll" "/resource:$root\src\vertical_scrollbar.lua,Madobe.vertical_scrollbar.lua" "/out:$exe" @sources "$PSScriptRoot\Smoke.cs"
     if ($LASTEXITCODE -ne 0) { throw 'Test compilation failed.' }
-    & $exe $temp
-    if ($LASTEXITCODE -ne 0) { throw 'Smoke test failed.' }
+    if (!$CaptionOnly) {
+        & $exe $temp
+        if ($LASTEXITCODE -ne 0) { throw 'Smoke test failed.' }
+    }
+    Copy-Item -LiteralPath (Join-Path $root 'app.config') -Destination "$exe.config"
+    & $exe $temp --caption
+    if ($LASTEXITCODE -ne 0) { throw 'Title bar smoke test failed.' }
 } finally {
     $resolved = (Resolve-Path -LiteralPath $temp).Path
     $parent = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')

@@ -1,7 +1,10 @@
--- Installed separately for each opted-in UI after its configuration has loaded.
-local channel = ...
+-- Install or remove the observer for a single UI.
+local channel, enabled, generation = ...
 local api, fn = vim.api, vim.fn
 local key = 'madobe.vertical_scrollbar.' .. channel
+local existing = package.loaded[key]
+if existing then existing.stop() end
+if not enabled then return end
 local group = api.nvim_create_augroup('MadobeVerticalScrollbar' .. channel, {})
 local namespace = api.nvim_create_namespace(key)
 local pending, detached, previous = false, false, nil
@@ -63,7 +66,7 @@ local function update()
   local snapshot = {panes, covers}
   if not vim.deep_equal(snapshot, previous) then
     previous = snapshot
-    vim.rpcnotify(channel, 'madobe_vertical_scrollbar_view', panes, covers)
+    vim.rpcnotify(channel, 'madobe_vertical_scrollbar_view', generation, panes, covers)
   end
 end
 
@@ -138,7 +141,7 @@ local function seek(win, buf, target, align_bottom)
   fn.winrestview(view)
 end
 
-package.loaded[key] = function(win, buf, target, align_bottom, request)
+local function scroll(win, buf, target, align_bottom, request)
   if not api.nvim_win_is_valid(win) or api.nvim_win_get_tabpage(win) ~= api.nvim_get_current_tabpage()
       or api.nvim_win_get_buf(win) ~= buf then return end
   local config = api.nvim_win_get_config(win)
@@ -155,11 +158,14 @@ api.nvim_set_decoration_provider(namespace, {on_win=function()
   return false
 end})
 api.nvim_create_autocmd({'WinScrolled','WinResized','WinEnter','WinClosed','TabEnter','BufWinEnter','CompleteChanged','CompleteDone'}, {group=group, callback=schedule})
-api.nvim_create_autocmd('UILeave', {group=group, callback=function()
-  if vim.v.event.chan ~= channel then return end
+local function stop()
   detached = true
   package.loaded[key] = nil
   api.nvim_set_decoration_provider(namespace, {})
   api.nvim_del_augroup_by_id(group)
+end
+package.loaded[key] = {scroll=scroll, stop=stop}
+api.nvim_create_autocmd('UILeave', {group=group, callback=function()
+  if vim.v.event.chan == channel then stop() end
 end})
 schedule()

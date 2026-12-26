@@ -31,7 +31,7 @@ namespace Madobe {
             new Dictionary<KeyValuePair<UnderlineStyle,Color>,TextureBrush>();
         readonly HashSet<int> dirtyRows = new HashSet<int>();
         Color fore = Color.FromArgb(219,227,237), back = Color.FromArgb(20,22,26);
-        static readonly Color DefaultFullWidthCursor = Color.FromArgb(255,180,84);
+        internal static readonly Color DefaultFullWidthCursor = Color.FromArgb(255,180,84);
         Color halfWidthCursor = Color.Empty, fullWidthCursor = DefaultFullWidthCursor;
         bool fullWidthInput;
         Color ImeCursorColor { get { return fullWidthInput ? fullWidthCursor : halfWidthCursor; } }
@@ -520,7 +520,7 @@ namespace Madobe {
             base.OnMouseUp(e);
             if (scrollbarMouseDown && e.Button == MouseButtons.Left) {
                 scrollbarMouseDown = false;
-                Scrollbars.Release(e);
+                if (Scrollbars != null) Scrollbars.Release(e);
                 return;
             }
             if (!imeMouseDown) MouseInput(ButtonName(e.Button),"release",e);

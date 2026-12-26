@@ -86,6 +86,11 @@ namespace Madobe {
 
         [DllImport("user32",CharSet=CharSet.Unicode)]
         static extern IntPtr SendMessage(IntPtr hwnd,int message,IntPtr wParam,IntPtr lParam);
+        [DllImport("user32")] static extern IntPtr WindowFromPoint(Point point);
+        [DllImport("user32")] static extern IntPtr GetCapture();
+        [DllImport("user32")] static extern void mouse_event(uint flags,uint x,uint y,uint data,UIntPtr extra);
+        [DllImport("user32")] static extern IntPtr GetSystemMenu(IntPtr hwnd,bool revert);
+        [DllImport("user32")] static extern uint GetMenuItemID(IntPtr menu,int position);
         [DllImport("user32")] static extern bool PostMessage(IntPtr hwnd,int message,IntPtr wParam,IntPtr lParam);
         [DllImport("user32")] static extern IntPtr SetFocus(IntPtr hwnd);
 
@@ -823,14 +828,17 @@ namespace Madobe {
         static void TitleBar(Nvim n,EditorWindow frame) {
             Check((bool)Eval(n,"return vim.g.madobe == true and package.loaded['config.madobe_config'] == true"),
                 "load config.madobe_config from init.lua only under madobe");
+            frame.ApplyPreferences(new Preferences { TitleBackground="#1256AB" });
             ExpectCaption(frame,0x1256ab,"apply the configured native title bar color on startup");
-            Eval(n,"vim.api.nvim_set_hl(0, 'Normal', {bg='#faf3dd'}); vim.g.madobe_title_background_color='auto'");
+            frame.ApplyPreferences(new Preferences());
+            Eval(n,"vim.api.nvim_set_hl(0, 'Normal', {bg='#faf3dd'})");
             ExpectCaption(frame,0xfaf3dd,"follow a light editor background");
             Rpc(n,"nvim_command","colorscheme madobe-test");
             ExpectCaption(frame,0x253142,"follow a colorscheme switch to a dark background");
-            Eval(n,"vim.g.madobe_title_background_color='#deeded'; vim.api.nvim_set_hl(0, 'Normal', {bg='#382926'})");
+            frame.ApplyPreferences(new Preferences { TitleBackground="#DEEDED" });
+            Eval(n,"vim.api.nvim_set_hl(0, 'Normal', {bg='#382926'})");
             ExpectCaption(frame,0xdeeded,"keep an explicit caption color after the background changes");
-            Eval(n,"vim.g.madobe_title_background_color=nil");
+            frame.ApplyPreferences(new Preferences());
             ExpectCaption(frame,0x382926,"resume matching the current background when the override is removed");
             Rpc(n,"nvim_command","colorscheme default");
         }
@@ -839,19 +847,17 @@ namespace Madobe {
             string config = Path.Combine(dir,"CONFIG","madobe-smoke");
             Directory.CreateDirectory(Path.Combine(config,"lua","config"));
             Directory.CreateDirectory(Path.Combine(config,"colors"));
-            File.WriteAllText(Path.Combine(config,"lua","config","madobe_config.lua"),
-                "vim.g.madobe_title_background_color='#1256ab'\n");
+            File.WriteAllText(Path.Combine(config,"lua","config","madobe_config.lua"),"");
             File.WriteAllText(Path.Combine(config,"colors","madobe-test.lua"),
                 "vim.api.nvim_set_hl(0, 'Normal', {bg='#253142'})\n");
             File.WriteAllText(Path.Combine(config,"init.lua"),
                 "if vim.g.madobe then require('config.madobe_config') end\n" +
-                "vim.o.laststatus=3\nvim.o.showtabline=2\nvim.o.guifont='Consolas:h14,Missing Madobe Test Font:h16,Yu Gothic:h9,Segoe UI:h9'\nvim.o.title=true\n" +
-                "vim.g.madobe_ime_cursor_colors={halfwidth='#0080FF',fullwidth='#FF8040'}\n",new UTF8Encoding(false));
+                "vim.o.laststatus=3\nvim.o.showtabline=2\nvim.o.guifont='Consolas:h14,Missing Madobe Test Font:h16,Yu Gothic:h9,Segoe UI:h9'\nvim.o.title=true\n",
+                new UTF8Encoding(false));
             string path = Path.Combine(dir,"日本語 space [a] %.txt");
             string second = Path.Combine(dir,"次 #2.txt");
             File.WriteAllText(path,"",new UTF8Encoding(false));
             var batches = new ConcurrentQueue<object[]>();
-            var colors = new ConcurrentQueue<object[]>();
             using (var n = new Nvim())
             using (var frame = new EditorWindow(Array.Empty<string>(),Path.Combine(dir,"frame-state.txt")))
             using (var grid = new EditorGrid()) {
@@ -863,14 +869,11 @@ namespace Madobe {
                 grid.TitleChanged += value => title = value;
                 n.Notification += (name,args) => {
                     if (name == "redraw") batches.Enqueue(args);
-                    if (name == "madobe_ime_cursor_colors") colors.Enqueue(args);
                 };
                 n.Start(dir,path,second);
                 Check(n.AttachUi(80,24).Wait(5000),"attach the GUI");
                 Until(() => Convert.ToInt32(Eval(n,"return vim.v.vim_did_enter")) == 1,"Neovim finished startup");
-                object[] palette = null;
-                Until(() => colors.TryDequeue(out palette),"receive cursor colors from init.lua on UIEnter");
-                CursorColors(palette);
+                CursorColors(new object[]{"#0080FF","#FF8040"});
                 TitleBar(n,frame);
                 string opened = (string)Eval(n,"return vim.api.nvim_buf_get_name(0)");
                 string next = (string)Eval(n,"return vim.fn.fnamemodify(vim.fn.argv(1), ':p')");
@@ -940,6 +943,9 @@ namespace Madobe {
         }
 
         [DllImport("dwmapi")] static extern int DwmGetWindowAttribute(IntPtr hwnd,int attribute,out int value,int size);
+        [StructLayout(LayoutKind.Sequential)]
+        struct WindowFrameBounds { public int Left, Top, Right, Bottom; }
+        [DllImport("dwmapi")] static extern int DwmGetWindowAttribute(IntPtr hwnd,int attribute,out WindowFrameBounds value,int size);
         static bool StartupCloaked(Form frame) {
             int flags;
             if (DwmGetWindowAttribute(frame.Handle,14,out flags,sizeof(int)) != 0)
@@ -952,7 +958,7 @@ namespace Madobe {
             File.WriteAllText(config,"vim.cmd('sleep 160m')\nvim.o.guifont='Consolas:h18'\n"+
                 "vim.api.nvim_set_hl(0,'Normal',{bg='#265533'})\nvim.api.nvim_set_current_line('first frame')");
             using (var frame = new EditorWindow(new[]{"-u",config},state)) {
-                var grid = (EditorGrid)frame.Controls[0];
+                var grid = frame.Controls.OfType<EditorGrid>().Single();
                 bool paintedTheme = false, exposedPlaceholder = false;
                 grid.Paint += (s,e) => {
                     bool cloaked = StartupCloaked(frame);
@@ -976,7 +982,7 @@ namespace Madobe {
                     frame.ShowInTaskbar = false;
                     frame.Opacity = 0;
                     frame.Show();
-                    var grid = (EditorGrid)frame.Controls[0];
+                    var grid = frame.Controls.OfType<EditorGrid>().Single();
                     PumpUntil(() => grid.AllowDrop && !StartupCloaked(frame),"show the window during "+input);
                     grid.Engine.Input(input.Contains("input(") ? "x<CR>" : "x");
                     PumpUntil(() => (string)Eval(grid.Engine,"return vim.g.startup_answer") == "x","accept input before VimEnter");
@@ -986,9 +992,9 @@ namespace Madobe {
             }
         }
 
-        static EditorGrid ShowTestWindow(EditorWindow frame) {
+        static EditorGrid ShowTestWindow(EditorWindow frame,bool visible = false) {
             frame.ShowInTaskbar = false;
-            frame.Opacity = 0;
+            if (!visible) frame.Opacity = 0;
             frame.Show();
             var grid = frame.Controls.OfType<EditorGrid>().Single();
             PumpUntil(() => grid.AllowDrop && !StartupCloaked(frame) && Convert.ToInt32(Eval(grid.Engine,"return vim.v.vim_did_enter")) == 1,
@@ -1062,7 +1068,10 @@ namespace Madobe {
             Check(!bar.Grid.Capture && bar.ThumbBounds.Y+grab == end,"keep the released thumb at the pointer while Neovim catches up");
             int target = 1+(int)Math.Round((lines.Length-rows)*(double)(end-start)/travel);
             PumpUntil(() => {
-                if (Math.Abs(bar.ThumbBounds.Y+grab-end) > 1) throw new Exception("Stale viewport moved the released thumb");
+                if (Math.Abs(bar.ThumbBounds.Y+grab-end) > 1)
+                    throw new Exception("Stale viewport moved the released thumb: actual="+(bar.ThumbBounds.Y+grab)+
+                        ", expected="+end+", top="+Eval(n,"return vim.fn.line('w0')")+", target="+target+
+                        ", rows="+rows+", track="+bar.Bounds.Height);
                 return Convert.ToInt32(Eval(n,"return vim.fn.line('w0')")) == target;
             },"apply the last drag position after reversing direction");
             n.Input("gg");
@@ -1167,13 +1176,15 @@ namespace Madobe {
 
         static void CheckVerticalScrollbar(EditorWindow frame,EditorGrid grid,EditorScrollBar right,string dir) {
             var n = grid.Engine;
-            frame.ClientSize = new Size(grid.Columns*grid.CellSize.Width+1,frame.ClientSize.Height);
+            frame.Width += grid.Columns*grid.CellSize.Width+1-grid.ClientSize.Width;
+            PumpUntil(() => (bool)Rpc(n,"nvim_exec_lua","local w,h=...; return vim.o.columns==w and vim.o.lines==h",
+                new object[]{grid.Columns,grid.Rows}),"finish resizing before measuring scrollbar geometry");
             int columns = Convert.ToInt32(Eval(n,"return vim.o.columns"));
             VerticalDragTracking(n,right,dir);
             Eval(n,@"vim.api.nvim_buf_set_lines(0,0,-1,false,vim.fn['repeat']({'short'},400))
                 vim.o.scrolloff=0");
             PumpUntil(() => right.NeedsScroll && !right.ThumbBounds.IsEmpty,"show the vertical scrollbar for a long buffer");
-            Check(right.Bounds.Right == frame.ClientSize.Width && grid.Bounds == frame.ClientRectangle &&
+            Check(right.Bounds.Right == frame.ClientSize.Width && GridBelowCaption(frame,grid) &&
                 grid.Columns == columns && Convert.ToInt32(Eval(n,"return vim.o.columns")) == columns,
                 "keep every Neovim column when the outer scrollbar appears");
             CheckScrollbarRows(grid,right,columns);
@@ -1246,7 +1257,7 @@ namespace Madobe {
             Eval(n,"vim.api.nvim_win_close(vim.g.scroll_float,true)");
             PumpUntil(() => grid.Scrollbars.HitTest(new Point(upper.Bounds.X+1,upper.Bounds.Y+1)) == upper,"restore the inner scrollbar after closing a float");
             Eval(n,"vim.cmd('tabnew')");
-            PumpUntil(() => right.Removed && original.Removed && upper.Removed && grid.Bounds == frame.ClientRectangle,
+            PumpUntil(() => right.Removed && original.Removed && upper.Removed && GridBelowCaption(frame,grid),
                 "release the previous tab's scrollbar controls on an empty tab");
             Eval(n,"vim.cmd('tabclose'); vim.cmd('close'); vim.api.nvim_set_current_win("+split+")");
             PumpUntil(() => BarFor(grid,top) == null && BarFor(grid,split) != null && BarFor(grid,split).NeedsScroll &&
@@ -1268,26 +1279,32 @@ namespace Madobe {
             DragScrollBar(right,false);
             PumpUntil(() => Convert.ToInt32(Eval(n,"return vim.fn.winsaveview().skipcol")) == 0,"return to the start of a wrapped line");
             Eval(n,"vim.api.nvim_buf_set_lines(vim.api.nvim_win_get_buf(vim.g.scroll_original),0,-1,false,{'fits'})");
-            PumpUntil(() => !BarFor(grid,original.WindowId).NeedsScroll && right.NeedsScroll && grid.Bounds == frame.ClientRectangle,
+            PumpUntil(() => !BarFor(grid,original.WindowId).NeedsScroll && right.NeedsScroll && GridBelowCaption(frame,grid),
                 "keep the full grid width when only an inner split needs to scroll");
         }
 
+        static bool GridBelowCaption(EditorWindow frame,EditorGrid grid) {
+            return grid.Bounds == Rectangle.FromLTRB(0,frame.Padding.Top,frame.ClientSize.Width,frame.ClientSize.Height);
+        }
+
         static void Scrollbars(string dir) {
-            string config = Path.Combine(dir,"vertical_scrollbar.lua"), state = Path.Combine(dir,"scrollbar-state.txt");
-            foreach (string setting in new[]{"nil","false","{vertical=true}","true"}) {
-                File.WriteAllText(config,"vim.g.madobe_vertical_scrollbar="+setting+"\nvim.o.wrap=false\n");
+            string config = Path.Combine(dir,"vertical_scrollbar.lua");
+            File.WriteAllText(config,"vim.o.wrap=false\n");
+            foreach (bool enabled in new[]{false,true}) {
+                string state = Path.Combine(dir,"scrollbar-"+enabled+".json");
+                if (enabled) new SettingsStore(state).SavePreferences(new Preferences(),new Preferences { VerticalScrollbar=true });
                 using (var frame = new EditorWindow(new[]{"-u",config},state)) {
                     var grid = ShowTestWindow(frame);
                     var n = grid.Engine;
-                    bool enabled = setting == "true";
                     int win = Convert.ToInt32(Eval(n,"return vim.api.nvim_get_current_win()"));
                     PumpUntil(() => (BarFor(grid,win) != null) == enabled && grid.Controls.Count == 0,
-                        "create only the configured vertical control for "+setting);
+                        "create only the configured vertical control for "+enabled);
                     var right = BarFor(grid,win);
                     Eval(n,@"vim.api.nvim_set_current_line(string.rep('日',500))
                         vim.cmd('normal! $')");
                     PumpUntil(() => Convert.ToInt32(Eval(n,"return vim.fn.winsaveview().leftcol")) > 0 &&
-                        grid.Bounds == frame.ClientRectangle,"scroll a wide line with Neovim using the whole client area for "+setting);
+                        GridBelowCaption(frame,grid),
+                        "scroll a wide line with Neovim using the area below the caption for "+enabled);
                     if (!enabled) {
                         Eval(n,"vim.cmd('split'); vim.cmd('vsplit')");
                         Check((bool)Eval(n,@"for name in pairs(vim.api.nvim_get_namespaces()) do
@@ -1295,7 +1312,7 @@ namespace Madobe {
                             end
                             return not vim.iter(vim.api.nvim_get_autocmds({})):any(function(a)
                                 return (a.group_name or ''):match('^MadobeVerticalScrollbar') end)") &&
-                            grid.Scrollbars == null,"install no scrollbar observers or split controls for "+setting);
+                            grid.Scrollbars == null,"install no scrollbar observers or split controls by default");
                     } else {
                         Eval(n,"vim.cmd('enew!')");
                         CheckVerticalScrollbar(frame,grid,right,dir);
@@ -1306,7 +1323,227 @@ namespace Madobe {
             }
         }
 
-        static Bitmap FontSnapshot(EditorGrid grid,string lua) {
+        static IntPtr ScreenPosition(Control control,int x,int y) {
+            var point = control.PointToScreen(new Point(x,y));
+            return new IntPtr((point.X & 0xffff) | (point.Y << 16));
+        }
+
+        static int VisibleTitleHeight(Form frame,Control content) {
+            WindowFrameBounds bounds;
+            if (DwmGetWindowAttribute(frame.Handle,9,out bounds,Marshal.SizeOf(typeof(WindowFrameBounds))) != 0)
+                throw new Exception("Cannot measure the visible DWM frame");
+            return content.PointToScreen(Point.Empty).Y-bounds.Top;
+        }
+
+        static void ClickCaptionButton(Button button,Func<bool> result,string name,bool nearTop=false) {
+            var original = Cursor.Position;
+            var point = button.PointToScreen(new Point(button.Width/2,nearTop ? 2 : button.Height/2));
+            Cursor.Position = point;
+            try {
+                PumpUntil(() => WindowFromPoint(Cursor.Position) == button.Handle,"place the mouse over "+button.Name);
+                mouse_event(2,0,0,0,UIntPtr.Zero); // MOUSEEVENTF_LEFTDOWN
+                try { PumpUntil(() => GetCapture() == button.Handle,"deliver mouse-down to "+button.Name); }
+                finally { mouse_event(4,0,0,0,UIntPtr.Zero); } // MOUSEEVENTF_LEFTUP
+                PumpUntil(result,name);
+            } finally {
+                var current = Cursor.Position;
+                if (Math.Abs(current.X-point.X) <= 2 && Math.Abs(current.Y-point.Y) <= 2)
+                    Cursor.Position = original;
+            }
+        }
+
+        static void CheckSettingsCaption(EditorWindow frame) {
+            var gear = (Button)frame.Controls["CaptionSettings"];
+            Exception failure = null;
+            bool inspected = false;
+            Point? away = null;
+            using (var timer = new System.Windows.Forms.Timer { Interval=350 }) {
+                timer.Tick += (sender,e) => {
+                    var dialog = Application.OpenForms.OfType<SettingsDialog>().SingleOrDefault();
+                    if (dialog == null || !dialog.Visible) return;
+                    if (!away.HasValue) {
+                        away = dialog.PointToScreen(new Point(20,20));
+                        Cursor.Position = away.Value;
+                        return;
+                    }
+                    timer.Stop();
+                    try {
+                        using (var strip = new Bitmap(frame.ClientSize.Width,gear.Height))
+                        using (var graphics = Graphics.FromImage(strip)) {
+                            graphics.CopyFromScreen(frame.PointToScreen(Point.Empty),Point.Empty,strip.Size);
+                            foreach (string name in new[]{"Title","CaptionSettings","CaptionMinimize","CaptionMaximize","CaptionClose"}) {
+                                int x = name == "Title" ? gear.Left-20 : frame.Controls[name].Left+8;
+                                var body = strip.GetPixel(x,gear.Height/3);
+                                Check(Enumerable.Range(0,gear.Height/3).All(y => {
+                                    var top = strip.GetPixel(x,y);
+                                    return Math.Abs(top.R-body.R)+Math.Abs(top.G-body.G)+Math.Abs(top.B-body.B)<24;
+                                }),
+                                    name+" keeps its background to the top edge while settings are open");
+                            }
+                        }
+                    } catch (Exception ex) { failure = ex; }
+                    finally {
+                        inspected = true;
+                        dialog.Close();
+                        if (Cursor.Position == away.Value) Cursor.Position = gear.PointToScreen(new Point(gear.Width/2,gear.Height/2));
+                    }
+                };
+                timer.Start();
+                ClickCaptionButton(gear,() => inspected,"open settings with the mouse and inspect the inactive caption");
+            }
+            if (failure != null) throw failure;
+        }
+
+        static void CaptionGeometryAndButtons(string dir) {
+            int normalHeight, maximizedHeight, dpi;
+            Rectangle bounds;
+            using (var native = new Form { Text="Madobe standard frame test",Size=new Size(1100,800),ShowInTaskbar=false,
+                StartPosition=FormStartPosition.CenterScreen }) {
+                native.Show();
+                Application.DoEvents();
+                bounds = native.Bounds;
+                dpi = native.DeviceDpi;
+                normalHeight = VisibleTitleHeight(native,native);
+                native.WindowState = FormWindowState.Maximized;
+                Application.DoEvents();
+                maximizedHeight = VisibleTitleHeight(native,native);
+            }
+            var state = Path.Combine(dir,"caption-test.json");
+            new SettingsStore(state).SavePreferences(new Preferences(),new Preferences { TitleBackground="#24273A" });
+            using (var frame = new EditorWindow(new[]{"--clean"},state) {
+                StartPosition=FormStartPosition.Manual,Bounds=bounds,TopMost=true }) {
+                var grid = ShowTestWindow(frame,true);
+                Check(frame.DeviceDpi == dpi,"measure both frames on the same DPI");
+                Console.WriteLine("Frame inset {0}, visible title {1}, button {2}",frame.PointToScreen(Point.Empty).Y-frame.Top,VisibleTitleHeight(frame,grid),frame.Controls["CaptionClose"].Size);
+                PumpUntil(() => VisibleTitleHeight(frame,grid) == normalHeight,
+                    "match the standard title height ("+normalHeight+" px at "+dpi+" DPI)");
+                frame.WindowState = FormWindowState.Maximized;
+                PumpUntil(() => VisibleTitleHeight(frame,grid) == maximizedHeight,
+                    "match the maximized standard title height ("+maximizedHeight+" px at "+dpi+" DPI)");
+                frame.WindowState = FormWindowState.Normal;
+                PumpUntil(() => VisibleTitleHeight(frame,grid) == normalHeight,"restore the normal title height");
+                foreach (string name in new[]{"CaptionSettings","CaptionMinimize","CaptionMaximize","CaptionClose"}) {
+                    var button = frame.Controls[name];
+                    Check(VisibleTitleHeight(frame,button) == (dpi+48)/96 && button.Bottom == grid.Top &&
+                        button.Width == (46*dpi+48)/96,name+" fills the title bar below the visible border");
+                }
+
+                CheckSettingsCaption(frame);
+                var minimize = (Button)frame.Controls.Find("CaptionMinimize",false).Single();
+                var close = (Button)frame.Controls.Find("CaptionClose",false).Single();
+                Check(SendMessage(frame.Handle,0x84,IntPtr.Zero,ScreenPosition(frame,frame.Width/3,1)).ToInt32() == 12,
+                    "keep the top edge resizable above the title");
+                ClickCaptionButton(minimize,() => frame.WindowState == FormWindowState.Minimized,"minimize near the top of the button",true);
+                frame.WindowState = FormWindowState.Normal;
+                Eval(grid.Engine,"vim.api.nvim_set_current_line('unsaved')");
+                ClickCaptionButton(close,() => frame.Text.StartsWith("終了の確認"),"ask before closing with unsaved edits on mouse click");
+                PumpUntil(() => (string)((Dictionary<string,object>)Rpc(grid.Engine,"nvim_get_mode"))["mode"] == "r?",
+                    "display the Neovim confirmation prompt");
+                grid.Engine.Input("<Esc>");
+                PumpUntil(() => !frame.IsDisposed && !frame.Text.StartsWith("終了の確認"),"keep the editor open after Escape");
+                Check((string)Eval(grid.Engine,"return vim.api.nvim_get_current_line()") == "unsaved","keep the unsaved edits");
+                Eval(grid.Engine,"vim.bo.modified=false");
+                ClickCaptionButton(close,() => frame.IsDisposed,"close near the top of the button when no changes need saving",true);
+            }
+        }
+
+        static void EditGuiSettings(EditorWindow frame,Button gear,bool fromMenu,Action<SettingsDialog> edit) {
+            Exception failure = null;
+            bool ran = false;
+            using (var timer = new System.Windows.Forms.Timer { Interval=20 }) {
+                timer.Tick += (sender,e) => {
+                    var dialog = Application.OpenForms.OfType<SettingsDialog>().SingleOrDefault();
+                    if (dialog == null || !dialog.Visible) return;
+                    timer.Stop();
+                    try { edit(dialog); ran = true; }
+                    catch (Exception ex) { failure = ex; }
+                    finally { if (dialog.DialogResult == DialogResult.None) dialog.Close(); }
+                };
+                timer.Start();
+                if (fromMenu) {
+                    SendMessage(frame.Handle,0x112,new IntPtr(0x1a00),IntPtr.Zero);
+                    PumpUntil(() => ran || failure != null,"open settings from the Windows system menu");
+                } else gear.PerformClick();
+            }
+            if (failure != null) throw failure;
+            Check(ran,"open and interact with Madobe settings");
+        }
+
+        static CheckBox SettingCheckBox(SettingsDialog dialog,string label) {
+            var fields = dialog.Controls.OfType<Panel>().SelectMany(panel => panel.Controls.OfType<TableLayoutPanel>()).Single();
+            return fields.Controls.OfType<CheckBox>().Single(control => control.AccessibleName.StartsWith(label,StringComparison.Ordinal));
+        }
+
+        static void ChangeGuiSettings(string dir) {
+            string state = Path.Combine(dir,"gui-settings.json");
+            var store = new SettingsStore(state);
+            File.WriteAllText(state,"{\"preferences\":{}}");
+            var defaults = store.Load().Preferences;
+            Check(defaults.Ligatures && defaults.CommandLineIme && !defaults.VerticalScrollbar,"read defaults for missing settings");
+            using (var frame = new EditorWindow(new[]{"--clean"},state)) {
+                var grid = ShowTestWindow(frame);
+                var gear = (Button)frame.Controls.Find("CaptionSettings",false).Single();
+                Check(gear.Visible && gear.Bottom == grid.Top && gear.Width > 0,"place the settings button in the title bar");
+                Check(GetMenuItemID(GetSystemMenu(frame.Handle,false),0) == 0x1a00,"offer settings in the Windows system menu");
+                Check(SendMessage(frame.Handle,0x84,IntPtr.Zero,ScreenPosition(gear,gear.Width/2,gear.Height/2)).ToInt32() == 1 &&
+                    SendMessage(frame.Handle,0x84,IntPtr.Zero,ScreenPosition(frame,gear.Left/2,gear.Height/2)).ToInt32() == 2,
+                    "keep the settings button clickable and the rest of the title bar draggable");
+                var maximize = (Button)frame.Controls.Find("CaptionMaximize",false).Single();
+                foreach (var expected in new[]{FormWindowState.Maximized,FormWindowState.Normal}) {
+                    var screen = ScreenPosition(maximize,maximize.Width/2,maximize.Height/2);
+                    Check(SendMessage(frame.Handle,0x84,IntPtr.Zero,screen).ToInt32() == 9,
+                        "expose the maximize button as a native maximize hit target");
+                    SendMessage(frame.Handle,0xa1,new IntPtr(9),screen);
+                    var location = new IntPtr((maximize.Top+maximize.Height/2 << 16) | (maximize.Left+maximize.Width/2));
+                    SendMessage(frame.Handle,0x202,IntPtr.Zero,location);
+                    Check(frame.WindowState == expected,"click the caption button and switch to "+expected);
+                }
+                var n = grid.Engine;
+                int channel = Convert.ToInt32(((object[])Rpc(n,"nvim_get_api_info"))[0]);
+                string observer = "return vim.fn.exists('#MadobeVerticalScrollbar"+channel+"') == 1";
+                Eval(n,"vim.api.nvim_buf_set_lines(0,0,-1,false,vim.fn['repeat']({'line'},300))");
+                Eval(n,"vim.cmd('normal! gg')");
+                int win = Convert.ToInt32(Eval(n,"return vim.api.nvim_get_current_win()"));
+                EditGuiSettings(frame,gear,false,dialog => {
+                    SettingCheckBox(dialog,"縦スクロールバー").Checked = true;
+                    PumpUntil(() => BarFor(grid,win) != null && (bool)Eval(n,observer),"preview the scrollbar without restarting");
+                    SettingCheckBox(dialog,"コマンドライン").Checked = false;
+                    Check(store.Load().Preferences.CommandLineIme,"wait for Save before committing IME preferences");
+                    ((Button)dialog.CancelButton).PerformClick();
+                });
+                PumpUntil(() => grid.Scrollbars == null && !(bool)Eval(n,observer),"cancel and remove the preview observer");
+                Check(!store.Load().Preferences.VerticalScrollbar && store.Load().Preferences.CommandLineIme,"leave saved preferences intact on cancel");
+                EditGuiSettings(frame,gear,true,dialog => {
+                    SettingCheckBox(dialog,"縦スクロールバー").Checked = true;
+                    SettingCheckBox(dialog,"挿入・置換モード").Checked = true;
+                    SettingCheckBox(dialog,"コマンドライン").Checked = false;
+                    ((Button)dialog.AcceptButton).PerformClick();
+                });
+                PumpUntil(() => BarFor(grid,win) != null && (bool)Eval(n,observer),"keep the saved scrollbar enabled after closing the dialog");
+                var saved = store.Load().Preferences;
+                Check(saved.VerticalScrollbar && saved.RestoreInsertIme && !saved.CommandLineIme && grid.RestoreImeInInsert,
+                    "save and apply the IME preferences");
+
+                var colorChange = defaults.Copy();
+                colorChange.TitleBackground = "#123456";
+                store.SavePreferences(defaults,colorChange);
+                n.Notify("nvim_command","qa!");
+                PumpUntil(() => frame.IsDisposed,"save window placement after the settings test");
+                var merged = store.Load();
+                Check(merged.Window.HasValue && merged.Preferences.VerticalScrollbar && merged.Preferences.TitleBackground == "#123456",
+                    "merge edits to different settings and keep them when a stale window closes");
+            }
+            using (var frame = new EditorWindow(new[]{"--clean"},state)) {
+                var grid = ShowTestWindow(frame);
+                ExpectCaption(frame,0x123456,"restore saved appearance on the next launch");
+                Check(grid.Scrollbars != null && grid.RestoreImeInInsert,"restore scrollbar and IME settings on the next launch");
+                grid.Engine.Notify("nvim_command","qa!");
+                PumpUntil(() => frame.IsDisposed,"close the restored settings test window");
+            }
+        }
+
+        static Bitmap FontSnapshot(EditorGrid grid,string lua,bool? ligatures = null) {
+            if (ligatures.HasValue) grid.SetLigatures(ligatures.Value);
             Eval(grid.Engine,lua+"\nvim.api.nvim__redraw({valid=false, cursor=true, flush=true})");
             Application.DoEvents();
             return Snapshot(grid);
@@ -1429,8 +1666,8 @@ namespace Madobe {
 
         static void ProgrammingLigatures(string dir) {
             string config = Path.Combine(dir,"ligatures.lua");
-            File.WriteAllText(config,"vim.g.madobe_ligatures=false\nvim.o.guifont='Cascadia Code:h16'\n");
-            using (var frame = new EditorWindow(new[]{"-u",config},Path.Combine(dir,"ligature-window.txt"))) {
+            File.WriteAllText(config,"vim.o.guifont='Cascadia Code:h16'\n");
+            using (var frame = new EditorWindow(new[]{"-u",config},Path.Combine(dir,"ligatures.json"))) {
                 var grid = ShowTestWindow(frame);
                 var n = grid.Engine;
                 SetFocus(grid.Handle);
@@ -1442,8 +1679,8 @@ namespace Madobe {
                 foreach (string name in new[]{"Fira Code","Cascadia Code","JetBrainsMono NFM"}) {
                     using (var installed = WindowsFamily(name)) { if (installed == null) continue; }
                     tested = true;
-                    using (var plain = FontSnapshot(grid,"vim.o.guifont='"+name+":h16'; vim.api.nvim_win_set_cursor(0,{2,1})"))
-                    using (var joined = FontSnapshot(grid,"vim.g.madobe_ligatures=nil")) {
+                    using (var plain = FontSnapshot(grid,"vim.o.guifont='"+name+":h16'; vim.api.nvim_win_set_cursor(0,{2,1})",false))
+                    using (var joined = FontSnapshot(grid,"",true)) {
                         int ch;
                         int cw = ImePoint(grid,0,out ch).X;
                         var arrow = new Rectangle(cw,0,2*cw,ch);
@@ -1475,7 +1712,7 @@ namespace Madobe {
                         using (var split = FontSnapshot(grid,@"vim.api.nvim_win_set_cursor(0,{2,1})
                             vim.api.nvim_set_hl(0,'SplitOperator',{fg='#0055aa'})
                             vim.api.nvim_buf_set_extmark(0,vim.api.nvim_create_namespace('liga'),0,2,{end_col=3,hl_group='SplitOperator'})"))
-                        using (var splitPlain = FontSnapshot(grid,"vim.g.madobe_ligatures=false")) {
+                        using (var splitPlain = FontSnapshot(grid,"",false)) {
                             Check(SamePixels(splitPlain,split,arrow) && SamePixels(joined,split,unequal) &&
                                 !SamePixels(splitPlain,split,unequal),"break shaping at highlight boundaries");
                         }
@@ -1484,8 +1721,8 @@ namespace Madobe {
                     }
                 }
                 if (!tested) Console.WriteLine("SKIP programming ligature pixels (no supported test font installed)");
-                using (var plain = FontSnapshot(grid,"vim.o.guifont='Consolas:h16'; vim.g.madobe_ligatures=false"))
-                using (var enabled = FontSnapshot(grid,"vim.g.madobe_ligatures=true")) {
+                using (var plain = FontSnapshot(grid,"vim.o.guifont='Consolas:h16'",false))
+                using (var enabled = FontSnapshot(grid,"",true)) {
                     int ch;
                     int cw = ImePoint(grid,0,out ch).X;
                     Check(SamePixels(plain,enabled,new Rectangle(0,0,11*cw,ch)),"keep ordinary operator glyphs in Consolas");
@@ -1564,42 +1801,20 @@ namespace Madobe {
             }
         }
 
-        static void OptionalConfigNotifications(Nvim server,string pipe) {
-            // An old init.lua may still contain the retired table setting.
-            Eval(server,"vim.g.madobe_scrollbars = {vertical=true,horizontal=true}");
-            foreach (string setting in new[]{"true","false","nil"}) {
-                Eval(server,"vim.g.madobe_restore_ime_in_insert = "+setting+
-                    "\nvim.g.madobe_vertical_scrollbar = "+setting);
-                using (var client = new Nvim()) {
-                    int received = 0, scrollbars = 0;
-                    client.Notification += (name,args) => {
-                        if (name == "madobe_restore_ime_in_insert") Interlocked.Increment(ref received);
-                        if (name == "madobe_vertical_scrollbar") Interlocked.Increment(ref scrollbars);
-                    };
-                    client.Connect(pipe).GetAwaiter().GetResult();
-                    // AttachUi awaits the configuration RPC, so earlier notifications have been delivered.
-                    client.AttachUi(80,24).GetAwaiter().GetResult();
-                    int expected = setting == "true" ? 1 : 0;
-                    Check(Volatile.Read(ref received) == expected,"send "+expected+" Insert IME configuration notifications for "+setting);
-                    Check(Volatile.Read(ref scrollbars) == expected,"send "+expected+" scrollbar setup notifications for "+setting);
-                    client.DetachUi().GetAwaiter().GetResult();
-                }
-            }
-        }
-
         static void AttachToServer(string dir) {
             string pipe = @"\\.\pipe\madobe-接続-"+Guid.NewGuid().ToString("N");
-            string state = Path.Combine(dir,"attached-window.txt");
+            string state = Path.Combine(dir,"attached-window.json");
+            var store = new SettingsStore(state);
+            var original = store.SavePreferences(new Preferences(),new Preferences { TitleBackground="#263748",VerticalScrollbar=true });
             using (var server = new Nvim()) {
                 server.Start(dir,"--headless","--clean","--listen",pipe);
                 Until(() => (bool)Eval(server,"return vim.v.vim_did_enter==1"),"start an independent headless Neovim");
                 Check(pipe == (string)Eval(server,"return vim.v.servername"),"connect using the published Windows pipe address");
-                OptionalConfigNotifications(server,pipe);
                 string tcp = (string)Eval(server,@"vim.api.nvim_set_current_line('未保存')
                     vim.cmd('split')
                     vim.keymap.set('n','<X1Mouse>','custom')
-                    vim.g.madobe_title_background_color='#263748'
-                    vim.g.madobe_vertical_scrollbar=true
+                    vim.g.madobe_title_background_color='#509981'
+                    vim.g.madobe_vertical_scrollbar=false
                     return vim.fn.serverstart('127.0.0.1:0')");
                 var pid = Eval(server,"return vim.fn.getpid()");
                 // Stand in for a terminal UI that was already showing this session.
@@ -1611,7 +1826,7 @@ namespace Madobe {
                         (bool)Eval(grid.Engine,@"return vim.bo.modified and vim.api.nvim_get_current_line()=='未保存'
                             and #vim.api.nvim_list_wins()==2 and vim.fn.maparg('<X1Mouse>','n')=='custom' and vim.g.madobe==nil"),
                         "attach to the named pipe with existing buffers, splits and mappings");
-                    ExpectCaption(first,0x263748,"read GUI settings from the running session");
+                    ExpectCaption(first,0x263748,"use local GUI settings when attaching to a running session");
                     Check((bool)Eval(server,"return #vim.api.nvim_list_uis()==2"),"keep the original UI connected");
                     Rpc(server,"nvim_ui_detach");
                     var other = ShowTestWindow(second);
@@ -1630,8 +1845,10 @@ namespace Madobe {
                     Check(Convert.ToInt32(remaining[0]) == 0 && Convert.ToInt32(remaining[1]) == 1,"remove only the detached GUI's scrollbar observer");
                     Check((bool)Eval(other.Engine,@"return #vim.api.nvim_list_uis()==1 and vim.bo.modified
                         and vim.api.nvim_get_current_line()=='未保存 編集'"),"preserve pending input and the other attached UI");
-                    Eval(server,"vim.g.madobe_title_background_color='#451234'");
-                    ExpectCaption(second,0x451234,"update the remaining UI after the first one leaves");
+                    var updated = original.Copy();
+                    updated.TitleBackground = "#451234";
+                    second.ApplyPreferences(store.SavePreferences(original,updated));
+                    ExpectCaption(second,0x451234,"update settings in the remaining GUI after the first one leaves");
                     second.Close();
                     PumpUntil(() => second.IsDisposed,"detach the last GUI without quitting the server");
                 }
@@ -1650,7 +1867,7 @@ namespace Madobe {
                 }
                 using (var again = new EditorWindow(new[]{"--server",pipe},state)) {
                     ShowTestWindow(again);
-                    ExpectCaption(again,0x567890,"reconnect to the same server");
+                    ExpectCaption(again,0x451234,"reconnect to the same server with the saved local settings");
                     server.Notify("nvim_command","qa!");
                     PumpUntil(() => again.IsDisposed,"close the attached GUI when Neovim exits");
                 }
@@ -1819,7 +2036,7 @@ namespace Madobe {
 
         static void RestoreInsertIme(EditorGrid grid) {
             SetFocus(grid.Handle);
-            Check(grid.RestoreImeInInsert,"enable Insert IME restoration from init.lua");
+            Check(grid.RestoreImeInInsert,"enable Insert IME restoration from saved preferences");
             Eval(grid.Engine,"vim.api.nvim_buf_set_lines(0,0,-1,false,{'one','two'})");
             ExpectImeMode(grid,"i","i",true,"enter Insert with restoration enabled");
             Check(!NativeImeOpen(grid),"start the first Insert in direct input");
@@ -1851,22 +2068,26 @@ namespace Madobe {
         static void MousePointer(EditorWindow frame,EditorGrid grid) {
             var n = grid.Engine;
             var bounds = frame.Bounds;
+            var originalPointer = Control.MousePosition;
             frame.Size = frame.MinimumSize;
-            var point = Control.MousePosition;
-            // Put the test client under the pointer without moving the user's mouse.
-            var center = grid.PointToScreen(new Point(grid.Width/2,grid.Height/2));
-            frame.Location = new Point(bounds.X+point.X-center.X,bounds.Y+point.Y-center.Y);
-            frame.Opacity = 0.02; // A fully transparent window is excluded from Windows hit testing.
+            var area = Screen.FromControl(frame).WorkingArea;
+            // Keep the pointer test away from screen edges and shell overlays.
+            frame.Location = new Point(area.Left+(area.Width-frame.Width)/2,area.Top+(area.Height-frame.Height)/2);
             frame.TopMost = true;
+            var point = grid.PointToScreen(new Point(grid.Width/2,grid.Height/2));
             try {
                 SetFocus(grid.Handle);
+                Cursor.Position = point;
+                PumpUntil(() => WindowFromPoint(Control.MousePosition) == grid.Handle,"put the pointer over the visible test editor");
                 Rpc(n,"nvim_command","set mouse=");
                 ExpectImeMode(grid,"i","i",true,"enter Insert for mouse pointer input");
                 Cursor.Current = Cursors.IBeam;
                 SendMessage(grid.Handle,0x102,new IntPtr('a'),IntPtr.Zero);
                 var client = grid.PointToClient(Control.MousePosition);
                 var position = new IntPtr((client.Y << 16) | client.X);
-                Check(Cursor.Current == null,"hide the editor pointer on typed text with Neovim mouse input disabled");
+                Check(Cursor.Current == null,"hide the editor pointer on typed text with Neovim mouse input disabled"+
+                    String.Format(" (focus: {0}, client hit: {1}, client point: {2}, grid bounds: {3})",
+                        grid.Focused,WindowFromPoint(Control.MousePosition)==grid.Handle,client,grid.ClientSize));
                 SendMessage(grid.Handle,0x20,grid.Handle,new IntPtr(1)); // WM_SETCURSOR, HTCLIENT
                 SendMessage(grid.Handle,0x200,IntPtr.Zero,position); // same-position WM_MOUSEMOVE
                 Check(Cursor.Current == null,"keep a stationary pointer hidden");
@@ -1895,6 +2116,7 @@ namespace Madobe {
                 Until(() => (string)Eval(n,"return vim.fn.mode()") == "n","finish mouse pointer input");
                 Rpc(n,"nvim_command","enew! | set mouse&");
             } finally {
+                if (Control.MousePosition == point) Cursor.Position = originalPointer;
                 frame.TopMost = false;
                 frame.Opacity = 0;
                 frame.Bounds = bounds;
@@ -1964,13 +2186,21 @@ namespace Madobe {
             Check(frame.FormBorderStyle == FormBorderStyle.None,"enter fullscreen in Normal mode before closing");
         }
 
+        static void MousePointer(string dir) {
+            using (var pointerFrame = new EditorWindow(Array.Empty<string>(),Path.Combine(dir,"pointer.json"))) {
+                var pointerGrid = ShowTestWindow(pointerFrame,true);
+                MousePointer(pointerFrame,pointerGrid);
+                pointerGrid.Engine.Notify("nvim_command","qa!");
+                PumpUntil(() => pointerFrame.IsDisposed,"close the pointer test window");
+            }
+        }
+
         static void DropAndPlacement(string dir) {
-            string state = Path.Combine(dir,"placement","window-state.txt");
+            string state = Path.Combine(dir,"placement","settings.json");
             Rectangle normal;
             using (var frame = new EditorWindow(Array.Empty<string>(),state)) {
-                var grid = ShowTestWindow(frame);
+                var grid = ShowTestWindow(frame,true);
                 ImeModeChanges(grid);
-                MousePointer(frame,grid);
                 DropFiles(grid,dir);
                 var area = Screen.FromControl(frame).WorkingArea;
                 frame.Bounds = new Rectangle(area.X+25,area.Y+30,510,365);
@@ -1986,8 +2216,7 @@ namespace Madobe {
                 grid.Engine.Notify("nvim_command","qa!");
                 PumpUntil(() => frame.IsDisposed,"close the first window through Neovim");
             }
-            File.AppendAllText(Path.Combine(dir,"CONFIG","madobe-smoke","lua","config","madobe_config.lua"),
-                "vim.g.madobe_ime_in_cmdline=false\nvim.g.madobe_restore_ime_in_insert=true\n");
+            new SettingsStore(state).SavePreferences(new Preferences(),new Preferences { CommandLineIme=false,RestoreInsertIme=true });
             using (var frame = new EditorWindow(Array.Empty<string>(),state)) {
                 var grid = ShowTestWindow(frame);
                 Check(frame.Bounds == normal && frame.WindowState == FormWindowState.Normal,"restore position and normal size on relaunch");
@@ -2014,17 +2243,21 @@ namespace Madobe {
                 PumpUntil(() => frame.IsDisposed,"save normal bounds through the close button");
             }
             using (var frame = new Form()) {
-                File.WriteAllText(state,"-30000 -30000 700 450 0");
-                WindowPlacement.Restore(frame,state);
+                string legacy = Path.Combine(dir,"placement","window-state.txt");
+                File.WriteAllText(legacy,"-30000 -30000 700 450 0");
+                WindowPlacement.ReadLegacy(legacy).Value.Restore(frame);
                 Check(Screen.FromRectangle(frame.Bounds).WorkingArea.Contains(frame.Bounds),"recover a window from a disconnected monitor");
-                File.WriteAllText(state,"incomplete");
-                var before = frame.Bounds;
-                WindowPlacement.Restore(frame,state);
-                Check(frame.Bounds == before,"ignore an incomplete placement record");
+                File.WriteAllText(legacy,"incomplete");
+                Check(!WindowPlacement.ReadLegacy(legacy).HasValue,"ignore an incomplete placement record");
             }
         }
 
         [STAThread] static int Main(string[] args) {
+            bool captionOnly = args.Length == 2 && args[1] == "--caption";
+            if (captionOnly) {
+                Application.EnableVisualStyles();
+                Application.SetCompatibleTextRenderingDefault(false);
+            }
             int exitCode = 0;
             foreach (string part in new[]{"DATA","CONFIG","STATE","CACHE"})
                 Environment.SetEnvironmentVariable("XDG_"+part+"_HOME",Path.Combine(args[0],part));
@@ -2032,7 +2265,18 @@ namespace Madobe {
             using (var dispatch = new Control()) {
                 dispatch.CreateControl();
                 dispatch.BeginInvoke((Action)(() => {
-                    try { StartupErrors(args[0]); StartupPresentation(args[0]); Scrollbars(args[0]); CachedRowScrolling(); JapaneseRowPixels(); PresentationDamage(); ProgrammingLigatures(args[0]); AttachToServer(args[0]); FontFamilyNames(); Candidates(); Editor(args[0]); IconFallback(args[0]); StartupArguments(args[0]); DropAndPlacement(args[0]); }
+                    try {
+                        if (captionOnly) {
+                            CaptionGeometryAndButtons(args[0]);
+                            MousePointer(args[0]);
+                        }
+                        else {
+                            StartupErrors(args[0]); StartupPresentation(args[0]); ChangeGuiSettings(args[0]); Scrollbars(args[0]);
+                            CachedRowScrolling(); JapaneseRowPixels(); PresentationDamage(); ProgrammingLigatures(args[0]);
+                            AttachToServer(args[0]); FontFamilyNames(); Candidates(); Editor(args[0]); IconFallback(args[0]);
+                            StartupArguments(args[0]); DropAndPlacement(args[0]);
+                        }
+                    }
                     catch (Exception ex) { Console.Error.WriteLine(ex); exitCode = 1; }
                     finally { Application.ExitThread(); }
                 }));

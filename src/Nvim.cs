@@ -187,7 +187,7 @@ namespace Madobe {
                 : "接続先の Neovim を更新してサーバーを再起動し、もう一度接続してください。";
             throw new IOException("検出した Neovim は "+detected+" です。Madobe には "+RequiredVersion+" が必要です。"+Environment.NewLine+guide);
         }
-        public async Task AttachUi(int columns,int rows) {
+        public async Task<int> AttachUi(int columns,int rows) {
             bool embedded = process != null;
             var info = Call("nvim_get_api_info");
             if (!embedded) await WithTimeout(info,5000).ConfigureAwait(false);
@@ -208,65 +208,9 @@ namespace Madobe {
                         vim.keymap.set('n', '<'..count..'-'..button..'>', '<'..button..'>', {remap=true})
                     end
                 end";
-            const string readConfig = @"local channel, embedded = ...
-              local function configure()
-                vim.rpcnotify(channel, 'madobe_ime_in_cmdline', vim.g.madobe_ime_in_cmdline ~= false)
-                if vim.g.madobe_restore_ime_in_insert == true then
-                    vim.rpcnotify(channel, 'madobe_restore_ime_in_insert', true)
-                end
-                if vim.g.madobe_vertical_scrollbar == true then
-                    vim.rpcnotify(channel, 'madobe_vertical_scrollbar', channel)
-                end
-                local keys = {'madobe_title_background_color', 'madobe_ligatures'}
-                local watcher = 'MadobeConfigChanged'..channel
-                vim.cmd(string.format([[
-                    function! %s(dict, key, change) abort
-                        let value = get(a:change, 'new', '')
-                        if a:key ==# 'madobe_ligatures'
-                            let value = value is v:false ? v:false : v:true
-                        elseif type(value) != v:t_string
-                            let value = ''
-                        endif
-                        call rpcnotify(%d, a:key, value)
-                    endfunction
-                ]], watcher, channel))
-                for _, key in ipairs(keys) do
-                    local value = vim.g[key]
-                    if key == 'madobe_ligatures' then
-                        vim.rpcnotify(channel, key, value ~= false)
-                    else
-                        vim.rpcnotify(channel, key, type(value) == 'string' and value or '')
-                    end
-                    vim.cmd(string.format([[call dictwatcheradd(g:, '%s', '%s')]], key, watcher))
-                end
-                vim.api.nvim_create_autocmd('UILeave', {callback=function()
-                    if vim.v.event.chan ~= channel then return end
-                    for _, key in ipairs(keys) do
-                        vim.cmd(string.format([[call dictwatcherdel(g:, '%s', '%s')]], key, watcher))
-                    end
-                    vim.cmd('delfunction '..watcher)
-                    return true
-                end})
-                local colors = vim.g.madobe_ime_cursor_colors
-                if type(colors) == 'table' then
-                    vim.rpcnotify(channel, 'madobe_ime_cursor_colors',
-                        type(colors.halfwidth) == 'string' and colors.halfwidth or '',
-                        type(colors.fullwidth) == 'string' and colors.fullwidth or '')
-                end
-              end
-              if embedded then
-                vim.api.nvim_create_autocmd('UIEnter', {callback=function()
-                    if vim.v.event.chan ~= channel then return end
-                    configure()
-                    return true
-                end})
-              else
-                configure()
-              end";
-            var configArgs = new object[]{api[0],embedded};
-            if (embedded) await Call("nvim_exec_lua",startup+"\n"+readConfig,configArgs).ConfigureAwait(false);
+            if (embedded) await Call("nvim_exec_lua",startup,Array.Empty<object>()).ConfigureAwait(false);
             await Call("nvim_ui_attach",columns,rows,new Dictionary<string,object>{{"rgb",true},{"ext_linegrid",true}}).ConfigureAwait(false);
-            if (!embedded) await Call("nvim_exec_lua",readConfig,configArgs).ConfigureAwait(false);
+            return Convert.ToInt32(api[0]);
         }
         public Task DetachUi() { return WithTimeout(Call("nvim_ui_detach"),2000); }
         public void Notify(string method, params object[] args) {

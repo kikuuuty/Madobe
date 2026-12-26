@@ -6,7 +6,7 @@ using System.Windows.Forms;
 
 [assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8")]
 namespace Madobe {
-    internal sealed class EditorWindow : Form {
+    internal sealed partial class EditorWindow : Form {
         readonly Nvim nvim = new Nvim();
         readonly EditorGrid grid = new EditorGrid();
         readonly Timer resize = new Timer { Interval = 20 };
@@ -16,8 +16,11 @@ namespace Madobe {
         readonly string directory;
         readonly string[] nvimArguments;
         readonly string serverAddress;
-        readonly string placementFile;
-        readonly string previousPlacementFile;
+        readonly SettingsStore settingsStore;
+        readonly string legacyPlacementFile, previousPlacementFile;
+        readonly Settings startupSettings;
+        SettingsDialog settingsDialog;
+        int channel, scrollbarGeneration;
         WindowPlacement? placementBeforeFullscreen;
         bool lastMaximized;
         bool attached, stopped, confirming;
@@ -26,13 +29,15 @@ namespace Madobe {
         internal int? AppliedCaptionColor { get; private set; }
         Size sentSize;
 
-        public EditorWindow(string[] arguments,string placementFile = null) {
-            if (placementFile == null) {
+        public EditorWindow(string[] arguments,string settingsFile = null) {
+            if (settingsFile == null) {
                 var appData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-                placementFile = Path.Combine(appData,"Madobe","window-state.txt");
+                settingsFile = Path.Combine(appData,"Madobe","settings.json");
+                legacyPlacementFile = Path.Combine(appData,"Madobe","window-state.txt");
                 previousPlacementFile = Path.Combine(appData,"gnvim","window-state.txt");
             }
-            this.placementFile = placementFile;
+            settingsStore = new SettingsStore(settingsFile);
+            startupSettings = settingsStore.Load();
             serverAddress = GetServerAddress(arguments);
             directory = StartupDirectory(ref arguments);
             nvimArguments = arguments;
@@ -46,6 +51,7 @@ namespace Madobe {
             grid.AccessibleName = "Neovim エディター";
             grid.Dock = DockStyle.Fill;
             Controls.Add(grid);
+            InitializeSettingsButton();
 
             grid.DragEnter += DragFilesOver;
             grid.DragOver += DragFilesOver;
@@ -69,6 +75,7 @@ namespace Madobe {
             LocationChanged += (o,e) => grid.PositionIme();
             startupFallback.Tick += (o,e) => RevealWindow();
             Shown += (o,e) => Start();
+            ApplyPreferences(startupSettings.Preferences);
         }
 
         static string GetServerAddress(string[] arguments) {
@@ -106,27 +113,62 @@ namespace Madobe {
 
         internal void OnNvimNotification(string name,object[] args) {
             if (name == "redraw") Post(() => grid.Redraw(args));
-            else if (name == "madobe_ime_in_cmdline" && args.Length == 1 && args[0] is bool)
-                Post(() => grid.SetImeInCommandLine((bool)args[0]));
-            else if (name == "madobe_restore_ime_in_insert" && args.Length == 1 && args[0] is bool)
-                Post(() => grid.RestoreImeInInsert = (bool)args[0]);
-            else if (name == "madobe_ime_cursor_colors" && args.Length == 2)
-                Post(() => grid.SetCursorColors(args[0],args[1]));
-            else if (name == "madobe_title_background_color" && args.Length == 1)
-                Post(() => SetTitleBackground(args[0]));
-            else if (name == "madobe_ligatures" && args.Length == 1 && args[0] is bool)
-                Post(() => grid.SetLigatures((bool)args[0]));
-            else if (name == "madobe_vertical_scrollbar" && args.Length == 1)
-                Post(() => EnableVerticalScrollbar(Convert.ToInt32(args[0])));
-            else if (name == "madobe_vertical_scrollbar_view" && args.Length == 2 && args[0] is object[] && args[1] is object[])
-                Post(() => { if (grid.Scrollbars != null) grid.Scrollbars.SetViews((object[])args[0],(object[])args[1]); });
+            else if (name == "madobe_vertical_scrollbar_view" && args.Length == 3 && args[1] is object[] && args[2] is object[])
+                Post(() => {
+                    if (grid.Scrollbars != null && Convert.ToInt32(args[0]) == scrollbarGeneration)
+                        grid.Scrollbars.SetViews((object[])args[1],(object[])args[2]);
+                });
         }
 
-        void EnableVerticalScrollbar(int channel) {
-            if (grid.Scrollbars != null) return;
-            grid.Scrollbars = new VerticalScrollbars(grid,nvim,channel);
+        void SetVerticalScrollbar(bool enabled) {
+            if (!attached || (grid.Scrollbars != null) == enabled) return;
+            if (enabled) grid.Scrollbars = new VerticalScrollbars(grid,nvim,channel);
+            else {
+                grid.Scrollbars.Dispose();
+                grid.Scrollbars = null;
+            }
             using (var reader = new StreamReader(typeof(EditorWindow).Assembly.GetManifestResourceStream("Madobe.vertical_scrollbar.lua")))
-                nvim.Notify("nvim_exec_lua",reader.ReadToEnd(),new object[]{channel});
+                nvim.Notify("nvim_exec_lua",reader.ReadToEnd(),new object[]{channel,enabled,++scrollbarGeneration});
+        }
+
+        void PreviewAppearance(Preferences preferences) {
+            SetTitleBackground(preferences.TitleBackground);
+            grid.SetLigatures(preferences.Ligatures);
+            grid.SetCursorColors(preferences.HalfWidthCursor,preferences.FullWidthCursor);
+            SetVerticalScrollbar(preferences.VerticalScrollbar);
+        }
+
+        internal void ApplyPreferences(Preferences preferences) {
+            PreviewAppearance(preferences);
+            grid.RestoreImeInInsert = preferences.RestoreInsertIme;
+            grid.SetImeInCommandLine(preferences.CommandLineIme);
+        }
+
+        void OpenSettings() {
+            if (!attached || stopped || confirming || settingsDialog != null) return;
+            var baseline = settingsStore.Load().Preferences;
+            var committed = baseline;
+            ApplyPreferences(baseline);
+            using (var dialog = new SettingsDialog(baseline,grid.BackColor)) {
+                settingsDialog = dialog;
+                dialog.Preview += PreviewAppearance;
+                dialog.Save += edited => {
+                    try {
+                        committed = settingsStore.SavePreferences(baseline,edited);
+                        dialog.DialogResult = DialogResult.OK;
+                    } catch (IOException ex) { ShowSettingsError(dialog,ex); }
+                      catch (UnauthorizedAccessException ex) { ShowSettingsError(dialog,ex); }
+                };
+                try { dialog.ShowDialog(this); }
+                finally { settingsDialog = null; }
+            }
+            if (stopped || IsDisposed) return;
+            ApplyPreferences(committed);
+            grid.Focus();
+        }
+
+        static void ShowSettingsError(SettingsDialog dialog,Exception ex) {
+            MessageBox.Show(dialog,"設定を保存できませんでした。\n"+ex.Message,"Madobe",MessageBoxButtons.OK,MessageBoxIcon.Error);
         }
 
         void Post(Action action) {
@@ -144,9 +186,11 @@ namespace Madobe {
                 if (stopped) return;
                 sentSize = new Size(grid.Columns,grid.Rows);
                 grid.Engine = nvim;
-                await nvim.AttachUi(sentSize.Width,sentSize.Height);
+                channel = await nvim.AttachUi(sentSize.Width,sentSize.Height);
                 if (stopped) return;
                 attached = true;
+                settingsButton.Enabled = true;
+                SetVerticalScrollbar(startupSettings.Preferences.VerticalScrollbar);
                 grid.AllowDrop = true;
                 SetFocus(ContainsFocus);
                 if (!waitingForFrame) {
@@ -195,11 +239,17 @@ namespace Madobe {
 
         protected override void OnLoad(EventArgs e) {
             base.OnLoad(e);
-            WindowPlacement.Restore(this,previousPlacementFile != null && !File.Exists(placementFile)
-                ? previousPlacementFile : placementFile);
+            var placement = startupSettings.Window;
+            if (!placement.HasValue || !placement.Value.IsValid)
+                placement = WindowPlacement.ReadLegacy(legacyPlacementFile) ?? WindowPlacement.ReadLegacy(previousPlacementFile);
+            if (placement.HasValue) placement.Value.Restore(this);
         }
 
         protected override bool ProcessCmdKey(ref Message msg,Keys keyData) {
+            if (HasCaption && keyData == (Keys.Alt | Keys.Space)) {
+                OpenCaptionMenu(PointToScreen(new Point(IconBounds.Left,Padding.Top)));
+                return true;
+            }
             if (keyData != Keys.F11) return base.ProcessCmdKey(ref msg,keyData);
             // WM_KEYDOWN bit 30 is set for repeats while the key is held.
             if ((msg.LParam.ToInt64() & (1L << 30)) == 0) ToggleFullscreen();
@@ -209,6 +259,7 @@ namespace Madobe {
         void ToggleFullscreen() {
             if (placementBeforeFullscreen.HasValue) {
                 FormBorderStyle = FormBorderStyle.Sizable;
+                LayoutCaption();
                 placementBeforeFullscreen.Value.Apply(this);
                 placementBeforeFullscreen = null;
             } else {
@@ -216,6 +267,7 @@ namespace Madobe {
                 placementBeforeFullscreen = WindowPlacement.Capture(this,lastMaximized);
                 WindowState = FormWindowState.Normal;
                 FormBorderStyle = FormBorderStyle.None;
+                LayoutCaption();
                 Bounds = monitor.Bounds;
             }
         }
@@ -223,6 +275,7 @@ namespace Madobe {
         protected override void OnResize(EventArgs e) {
             base.OnResize(e);
             if (WindowState != FormWindowState.Minimized) lastMaximized = WindowState == FormWindowState.Maximized;
+            LayoutCaption();
         }
 
         void SetFocus(bool gained) {
@@ -239,6 +292,7 @@ namespace Madobe {
         void Finish(string error) {
             if (stopped) return;
             stopped = true;
+            if (settingsDialog != null) settingsDialog.Close();
             startupFallback.Stop();
             if (!String.IsNullOrWhiteSpace(error))
                 MessageBox.Show(waitingForFrame ? null : this,error,"Madobe",MessageBoxButtons.OK,MessageBoxIcon.Error);
@@ -272,7 +326,7 @@ namespace Madobe {
         }
 
         protected override void OnFormClosed(FormClosedEventArgs e) {
-            if (attached) (placementBeforeFullscreen ?? WindowPlacement.Capture(this,lastMaximized)).Save(placementFile);
+            if (attached) settingsStore.SaveWindow(placementBeforeFullscreen ?? WindowPlacement.Capture(this,lastMaximized));
             stopped = true;
             startupFallback.Dispose();
             resize.Dispose();
@@ -297,8 +351,9 @@ namespace Madobe {
             Color bg = titleBackground.IsEmpty ? grid.BackColor : titleBackground;
             int caption = ColorTranslator.ToWin32(bg);
             if (AppliedCaptionColor == caption) return;
-            int dark = (299*bg.R + 587*bg.G + 114*bg.B < 128000) ? 1 : 0;
+            int dark = IsDark(bg) ? 1 : 0;
             int text = dark != 0 ? 0xffffff : 0;
+            UpdateCaptionColors(bg,dark != 0 ? Color.White : Color.Black);
             DwmSetWindowAttribute(Handle,DwmImmersiveDarkMode,ref dark,sizeof(int));
             DwmSetWindowAttribute(Handle,DwmTextColor,ref text,sizeof(int));
             if (DwmSetWindowAttribute(Handle,DwmCaptionColor,ref caption,sizeof(int)) == 0)
@@ -308,6 +363,7 @@ namespace Madobe {
             base.OnHandleCreated(e);
             if (waitingForFrame) SetCloak(true);
             AppliedCaptionColor = null;
+            SetUpCaption();
             UpdateTitleBar();
         }
     }

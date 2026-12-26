@@ -28,7 +28,7 @@ namespace Madobe {
         }
     }
 
-    internal sealed class VerticalScrollbars {
+    internal sealed class VerticalScrollbars : IDisposable {
         readonly EditorGrid grid;
         readonly Nvim engine;
         readonly int channel;
@@ -43,6 +43,14 @@ namespace Madobe {
             this.engine = engine;
             this.channel = channel;
             grid.GeometryChanged += Layout;
+        }
+
+        public void Dispose() {
+            grid.GeometryChanged -= Layout;
+            EndCapture();
+            SetHover(null);
+            foreach (var bar in bars.Values) bar.Remove();
+            bars.Clear();
         }
 
         internal void SetViews(object[] panes,object[] occlusions) {

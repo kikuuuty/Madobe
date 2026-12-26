@@ -168,8 +168,8 @@ namespace Madobe {
         async void SendPositions() {
             // A busy editor need only receive the latest outstanding pointer position.
             const string seek = @"local chan, win, buf, pos, align_bottom, request = ...
-                local scroll = package.loaded['madobe.vertical_scrollbar.'..chan]
-                if scroll then scroll(win,buf,pos,align_bottom,request) end";
+                local observer = package.loaded['madobe.vertical_scrollbar.'..chan]
+                if observer then observer.scroll(win,buf,pos,align_bottom,request) end";
             sending = true;
             try {
                 while (pending >= 0 && !Removed && !Grid.IsDisposed) {

@@ -44,7 +44,14 @@ namespace Madobe {
         enum InputMode { Commands, Insert, CommandLine, Terminal }
         InputMode inputMode;
         ImeMode savedInsertImeMode = ImeMode.Off;
-        internal bool RestoreImeInInsert { get; set; }
+        bool restoreImeInInsert;
+        internal bool RestoreImeInInsert {
+            get { return restoreImeInInsert; }
+            set {
+                restoreImeInInsert = value;
+                if (!value) savedInsertImeMode = ImeMode.Off;
+            }
+        }
         bool imeInCommandLine = true, switchingIme;
         internal bool AcceptsIme { get { return !switchingIme && inputMode != InputMode.Commands
             && (inputMode != InputMode.CommandLine || imeInCommandLine); } }
