@@ -31,6 +31,7 @@ namespace Madobe {
             new Dictionary<KeyValuePair<UnderlineStyle,Color>,TextureBrush>();
         readonly HashSet<int> dirtyRows = new HashSet<int>();
         Color fore = Color.FromArgb(219,227,237), back = Color.FromArgb(20,22,26);
+        internal Color DefaultForeground { get { return fore; } }
         internal static readonly Color DefaultFullWidthCursor = Color.FromArgb(255,180,84);
         Color halfWidthCursor = Color.Empty, fullWidthCursor = DefaultFullWidthCursor;
         bool fullWidthInput;

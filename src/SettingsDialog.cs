@@ -5,18 +5,22 @@ using System.Threading.Tasks;
 using System.Windows.Forms;
 
 namespace Madobe {
-    internal sealed class SettingsDialog : Form {
+    internal sealed partial class SettingsDialog : Form {
         readonly Preferences edited;
         readonly Func<Preferences,Preferences> savePreferences;
         readonly TableLayoutPanel fields = new TableLayoutPanel();
         readonly Panel viewport = new Panel();
-        readonly FlowLayoutPanel actions = new FlowLayoutPanel();
+        readonly TableLayoutPanel actions = new TableLayoutPanel();
+        readonly Font body = new Font("Yu Gothic UI",10.5f);
+        readonly Font heading = new Font("Yu Gothic UI Semibold",11.25f);
+        readonly Font icons = new Font("Segoe Fluent Icons",13.5f);
+        readonly Font detail = new Font("Yu Gothic UI",9);
 
         internal event Action<Preferences> Preview;
         internal Task PendingSave { get; private set; }
         internal Preferences SavedPreferences { get; private set; }
 
-        internal SettingsDialog(Preferences preferences,Color editorBackground,Func<Preferences,Preferences> savePreferences) {
+        internal SettingsDialog(Preferences preferences,Color editorBackground,Color editorForeground,Func<Preferences,Preferences> savePreferences) {
             this.savePreferences = savePreferences;
             edited = preferences.Copy();
             Text = "Madobe の設定";
@@ -25,53 +29,66 @@ namespace Madobe {
             MinimizeBox = MaximizeBox = false;
             FormBorderStyle = FormBorderStyle.FixedDialog;
             StartPosition = FormStartPosition.Manual;
+            SuspendLayout();
             AutoScaleDimensions = new SizeF(96,96);
             AutoScaleMode = AutoScaleMode.Dpi;
-            Font = SystemFonts.MessageBoxFont;
+            Font = body;
             ImeMode = ImeMode.Disable;
-            ClientSize = new Size(498,406);
+            ClientSize = new Size(540,540);
 
             fields.AutoSize = true;
             fields.AutoSizeMode = AutoSizeMode.GrowAndShrink;
             fields.Dock = DockStyle.Top;
-            fields.Padding = new Padding(16,12,16,8);
-            fields.ColumnCount = 2;
+            fields.Padding = new Padding(22,0,22,20);
+            fields.ColumnCount = 1;
             fields.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
-            fields.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             AddHeading("表示");
-            AddChoice("縦スクロールバー",edited.VerticalScrollbar,value => edited.VerticalScrollbar = value,true);
-            AddChoice("フォントの合字",edited.Ligatures,value => edited.Ligatures = value,true);
-            AddColor("タイトルバーの背景色","エディターに合わせる","固定色",edited.TitleBackground,editorBackground,
+            AddChoice("\uE8CB","縦スクロールバー",edited.VerticalScrollbar,value => edited.VerticalScrollbar = value,true);
+            AddChoice("\uE8D2","フォントの合字",edited.Ligatures,value => edited.Ligatures = value,true);
+            AddColor("\uE737","タイトルバーの背景色","エディターに合わせる","固定色",edited.TitleBackground,editorBackground,
                 value => edited.TitleBackground = value);
             AddHeading("日本語入力");
-            AddChoice("挿入・置換モードに戻ったときに IME 状態を復元",edited.RestoreInsertIme,
-                value => edited.RestoreInsertIme = value,false);
-            AddChoice("コマンドラインと検索で IME を許可",edited.CommandLineIme,
+            AddChoice("\uE81C","前回の IME 状態を復元",edited.RestoreInsertIme,
+                value => edited.RestoreInsertIme = value,false,"挿入・置換モードに戻ったとき");
+            AddChoice("\uE756","コマンドラインと検索で IME を許可",edited.CommandLineIme,
                 value => edited.CommandLineIme = value,false);
-            AddColor("半角・直接入力のカーソル色","Neovim の設定色","指定色",edited.HalfWidthCursor,
-                SystemColors.Highlight,value => edited.HalfWidthCursor = value);
-            AddColor("全角入力のカーソル色","既定（オレンジ）","指定色",edited.FullWidthCursor,
+            AddColor("\uE943","半角・直接入力のカーソル色","Neovim の設定色","指定色",edited.HalfWidthCursor,
+                editorForeground,value => edited.HalfWidthCursor = value);
+            AddColor("\uE8AC","全角入力のカーソル色","既定のオレンジ","指定色",edited.FullWidthCursor,
                 EditorGrid.DefaultFullWidthCursor,value => edited.FullWidthCursor = value);
 
-            var save = new Button { Name="SaveSettings",Text="保存",AutoSize=true,MinimumSize=new Size(82,27) };
-            var cancel = new Button { Name="CancelSettings",Text="キャンセル",AutoSize=true,
-                MinimumSize=new Size(82,27),DialogResult=DialogResult.Cancel };
+            var save = new ActionButton(this,true) { Name="SaveSettings",Text="保存" };
+            var cancel = new ActionButton(this,false) { Name="CancelSettings",Text="キャンセル",DialogResult=DialogResult.Cancel };
             save.Click += (sender,e) => PendingSave = SaveAsync();
             AcceptButton = save;
             CancelButton = cancel;
-            actions.AutoSize = true;
-            actions.AutoSizeMode = AutoSizeMode.GrowAndShrink;
             actions.Dock = DockStyle.Bottom;
-            actions.FlowDirection = FlowDirection.RightToLeft;
-            actions.Padding = new Padding(12,6,12,10);
-            actions.WrapContents = false;
-            actions.Controls.Add(save);
+            actions.Height = 64;
+            actions.ColumnCount = 2;
+            actions.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,50));
+            actions.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,50));
+            actions.Padding = new Padding(18,15,18,15);
+            actions.Paint += (sender,e) => {
+                using (var pen = new Pen(theme.Border)) e.Graphics.DrawLine(pen,0,0,actions.Width,0);
+            };
             actions.Controls.Add(cancel);
+            actions.Controls.Add(save);
             viewport.Dock = DockStyle.Fill;
             viewport.AutoScroll = true;
             viewport.Controls.Add(fields);
             Controls.Add(viewport);
             Controls.Add(actions);
+            ResumeLayout(true);
+        }
+
+        protected override void Dispose(bool disposing) {
+            base.Dispose(disposing);
+            if (disposing) {
+                body.Dispose();
+                heading.Dispose();
+                icons.Dispose();
+                detail.Dispose();
+            }
         }
 
         async Task SaveAsync() {
@@ -100,7 +117,7 @@ namespace Madobe {
             var area = Screen.FromControl(Owner).WorkingArea;
             var margin = SizeFromClientSize(new Size(0,0));
             viewport.AutoScroll = false;
-            ClientSize = new Size(Math.Min(Math.Max(ClientSize.Width,510 * DeviceDpi / 96),Math.Max(1,area.Width-margin.Width)),ClientSize.Height);
+            ClientSize = new Size(Math.Min(540 * DeviceDpi / 96,Math.Max(1,area.Width-margin.Width)),ClientSize.Height);
             PerformLayout();
             viewport.PerformLayout();
             int height = fields.GetPreferredSize(new Size(viewport.ClientSize.Width,0)).Height + actions.Height;
@@ -115,68 +132,68 @@ namespace Madobe {
         }
 
         void AddHeading(string text) {
-            var heading = new Label { Text=text,AutoSize=true,Margin=new Padding(0,12,0,4),
-                ForeColor=SystemColors.WindowText };
-            int row = fields.RowCount++;
-            fields.Controls.Add(heading,0,row);
-            fields.SetColumnSpan(heading,2);
+            fields.Controls.Add(new Label { Text=text,Font=heading,AutoSize=true,Margin=new Padding(0,15,0,8) });
         }
 
-        void AddRow(string label,Control control) {
-            int row = fields.RowCount++;
-            fields.Controls.Add(new Label { Text=label,AutoSize=true,Anchor=AnchorStyles.Left,
-                MaximumSize=new Size(270,0),Margin=new Padding(0,5,8,5) },0,row);
-            control.Anchor = AnchorStyles.Right;
-            fields.Controls.Add(control,1,row);
+        void AddRow(ButtonBase row) {
+            row.FlatStyle = FlatStyle.Flat;
+            row.Margin = Padding.Empty;
+            row.Anchor = AnchorStyles.Left | AnchorStyles.Right;
+            row.Height = 55;
+            fields.Controls.Add(row);
         }
 
-        void AddChoice(string label,bool value,Action<bool> change,bool preview) {
-            var check = new CheckBox { AccessibleName=label,AutoSize=true,Checked=value };
+        void AddChoice(string icon,string label,bool value,Action<bool> change,bool preview,string note=null) {
+            var check = new SwitchRow(this,icon,note) { Text=label,Checked=value,
+                AccessibleName=note == null ? label : note+"に IME 状態を復元" };
             check.CheckedChanged += (sender,e) => {
                 change(check.Checked);
                 if (preview && Preview != null) Preview(edited);
             };
-            AddRow(label,check);
+            AddRow(check);
         }
 
-        void AddColor(string label,string automatic,string custom,string value,Color fallback,Action<string> change) {
+        void AddColor(string icon,string label,string automatic,string custom,string value,Color fallback,Action<string> change) {
             Color color = EditorGrid.ParseColor(value,fallback);
-            var mode = new ComboBox { AccessibleName=label,DropDownStyle=ComboBoxStyle.DropDownList,Font=Font };
-            mode.Width = TextRenderer.MeasureText(automatic,Font).Width+SystemInformation.VerticalScrollBarWidth+12;
-            mode.Items.AddRange(new object[]{automatic,custom});
-            mode.SelectedIndex = EditorGrid.ParseColor(value,Color.Empty).IsEmpty ? 0 : 1;
-            var picker = new Button { AccessibleName=label+"を選択",AutoSize=true,MinimumSize=new Size(76,0),
-                Visible=mode.SelectedIndex == 1 };
-            SetColorSample(picker,color);
-            var controls = new FlowLayoutPanel { AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink,
-                FlowDirection=FlowDirection.RightToLeft,WrapContents=false,Margin=Padding.Empty };
-            controls.Controls.Add(picker);
-            controls.Controls.Add(mode);
-            mode.SelectedIndexChanged += (sender,e) => {
-                picker.Visible = mode.SelectedIndex == 1;
-                change(mode.SelectedIndex == 1 ? HexColor(color) : null);
+            var row = new ColorRow(this,icon) { Text=label };
+            var menu = new ContextMenuStrip { ShowImageMargin=false,ShowCheckMargin=true,Font=body };
+            row.Disposed += (sender,e) => menu.Dispose();
+            var reset = new ToolStripMenuItem(automatic);
+            var pick = new ToolStripMenuItem(custom+"を選択…");
+            menu.Items.AddRange(new ToolStripItem[]{reset,pick});
+            Action<bool> select = specified => {
+                reset.Checked = !specified;
+                pick.Checked = specified;
+                row.Sample = specified ? color : fallback;
+                row.Value = specified ? custom+"  "+HexColor(color) : automatic;
+                row.AccessibleName = label+"、"+row.Value;
+                row.Invalidate();
+            };
+            select(!EditorGrid.ParseColor(value,Color.Empty).IsEmpty);
+            reset.Click += (sender,e) => {
+                select(false);
+                change(null);
                 if (Preview != null) Preview(edited);
             };
-            picker.Click += (sender,e) => {
+            pick.Click += (sender,e) => {
                 using (var dialog = new ColorDialog { Color=color,FullOpen=true }) {
                     if (dialog.ShowDialog(this) != DialogResult.OK) return;
                     color = dialog.Color;
-                    SetColorSample(picker,color);
-                    change(picker.Text);
+                    select(true);
+                    change(HexColor(color));
                     if (Preview != null) Preview(edited);
                 }
             };
-            AddRow(label,controls);
+            row.ContextMenuStrip = menu;
+            menu.Opening += (sender,e) => {
+                menu.Renderer = new MenuRenderer(theme);
+                menu.ForeColor = theme.Text;
+                menu.MinimumSize = new Size(row.Selector.Width,0);
+            };
+            row.Click += (sender,e) => menu.Show(row,row.Selector.Left,row.Selector.Bottom);
+            AddRow(row);
         }
 
         static string HexColor(Color color) { return String.Format("#{0:X2}{1:X2}{2:X2}",color.R,color.G,color.B); }
-
-        static void SetColorSample(Button sample,Color color) {
-            sample.Text = HexColor(color);
-            if (SystemInformation.HighContrast) return;
-            sample.UseVisualStyleBackColor = false;
-            sample.BackColor = color;
-            sample.ForeColor = EditorWindow.IsDark(color) ? Color.White : Color.Black;
-        }
     }
 }

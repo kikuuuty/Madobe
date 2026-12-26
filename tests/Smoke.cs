@@ -1612,6 +1612,20 @@ namespace Madobe {
                 Check(frame.AppliedCaptionColor == previousCaption && grid.Scrollbars != null && grid.RestoreImeInInsert,
                     "restore this window's appearance and IME settings on cancel after an external save");
                 Check(!store.Load().Preferences.RestoreInsertIme,"preserve the other window's IME settings on cancel");
+                EditGuiSettings(frame,gear,false,dialog => {
+                    var fields = SettingCheckBox(dialog,"縦スクロールバー").Parent;
+                    var title = fields.Controls.OfType<Button>().Single(b => b.Text == "タイトルバーの背景色");
+                    Check(title.AccessibleName.Contains("#123456"),"show the saved title color in the settings row");
+                    title.PerformClick();
+                    var menu = title.ContextMenuStrip;
+                    Check(menu.Visible && ((ToolStripMenuItem)menu.Items[1]).Checked,"mark the active custom color in the menu");
+                    menu.Items[0].PerformClick();
+                    menu.Close();
+                    Check(frame.AppliedCaptionColor == ColorTranslator.ToWin32(grid.BackColor) &&
+                        ((ToolStripMenuItem)menu.Items[0]).Checked,"preview the automatic title color from the settings menu");
+                    ((Button)dialog.CancelButton).PerformClick();
+                });
+                Check(store.Load().Preferences.TitleBackground == "#123456","keep the custom color after cancelling the preview");
                 n.Notify("nvim_command","qa!");
                 PumpUntil(() => frame.IsDisposed,"save window placement after the settings test");
                 var merged = store.Load();
