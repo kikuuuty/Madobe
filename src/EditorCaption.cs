@@ -314,7 +314,11 @@ namespace Madobe {
             protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); SetMouseState(true,pressed); }
             protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); SetMouseState(false,false); }
             protected override void OnMouseDown(MouseEventArgs e) { base.OnMouseDown(e); SetMouseState(true,true); }
-            protected override void OnMouseUp(MouseEventArgs e) { base.OnMouseUp(e); SetMouseState(ClientRectangle.Contains(e.Location),false); }
+            protected override void OnMouseUp(MouseEventArgs e) {
+                // Click can run the modal settings dialog. Keep any MouseLeave received while it is open.
+                SetMouseState(ClientRectangle.Contains(e.Location),false);
+                base.OnMouseUp(e);
+            }
             protected override void OnMouseCaptureChanged(EventArgs e) {
                 base.OnMouseCaptureChanged(e);
                 if (!Capture) SetMouseState(Hot,false);

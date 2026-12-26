@@ -1354,6 +1354,7 @@ namespace Madobe {
 
         static void CheckSettingsCaption(EditorWindow frame) {
             var gear = (Button)frame.Controls["CaptionSettings"];
+            var original = Cursor.Position;
             Exception failure = null;
             bool inspected = false;
             Point? away = null;
@@ -1381,17 +1382,28 @@ namespace Madobe {
                                     name+" keeps its background to the top edge while settings are open");
                             }
                         }
+                        var escape = Message.Create(dialog.Handle,0x100,(IntPtr)Keys.Escape,IntPtr.Zero); // WM_KEYDOWN
+                        Check(dialog.PreProcessMessage(ref escape) && dialog.DialogResult == DialogResult.Cancel,
+                            "dismiss settings with Escape while the pointer is away from the gear");
                     } catch (Exception ex) { failure = ex; }
                     finally {
                         inspected = true;
-                        dialog.Close();
-                        if (Cursor.Position == away.Value) Cursor.Position = gear.PointToScreen(new Point(gear.Width/2,gear.Height/2));
+                        if (dialog.DialogResult == DialogResult.None) dialog.Close();
                     }
                 };
                 timer.Start();
-                ClickCaptionButton(gear,() => inspected,"open settings with the mouse and inspect the inactive caption");
+                try {
+                    ClickCaptionButton(gear,() => inspected,"open settings with the mouse and inspect the inactive caption");
+                    if (failure != null) throw failure;
+                    using (var image = new Bitmap(gear.Width,gear.Height)) {
+                        gear.DrawToBitmap(image,gear.ClientRectangle);
+                        Check(image.GetPixel(3,gear.Height/2).ToArgb() == gear.BackColor.ToArgb(),
+                            "clear the gear highlight when settings close with the pointer away");
+                    }
+                } finally {
+                    if (Cursor.Position == away) Cursor.Position = original;
+                }
             }
-            if (failure != null) throw failure;
         }
 
         static void CaptionGeometryAndButtons(string dir) {
