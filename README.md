@@ -77,7 +77,13 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\smoke.ps1
 ```
 
-ビルドしたアプリは `.\bin\madobe.exe` から起動できます。インストーラーの作成には Inno Setup 7 と [build-installer.ps1](build-installer.ps1) を使います。`v<メジャー>.<マイナー>.<パッチ>` 形式のタグを push すると、[GitHub Actions](.github/workflows/release.yml) がインストーラーを公開します。
+ビルドしたアプリは `.\bin\madobe.exe` から起動できます。インストーラーの作成には Inno Setup 7 と [build-installer.ps1](build-installer.ps1) を使います。
+
+### リリース
+
+`v<メジャー>.<マイナー>.<パッチ>` 形式のタグを push すると、[GitHub Actions](.github/workflows/release.yml) がインストーラーと日本語のリリースノートを公開します。手動実行では公開せず、実行結果の「Summary」で本文を確認できます。
+
+前回の正式版以降の日本語のコミット件名から、主な変更を最大3件掲載します。コミット本文の末尾に空行を挟んで `Release-Note: 日本語の説明` を書くと優先され、`Migration: 移行手順` は「旧版から更新する方へ」に掲載されます。
 
 ## クレジット
 

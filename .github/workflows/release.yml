@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Version tag for a build-only check (e.g. v2.0.1)'
+        description: 'Version tag for a build and release notes preview (no publishing)'
         required: true
         type: string
 
@@ -23,6 +23,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Set up Inno Setup 7.1.1
@@ -49,8 +50,24 @@ jobs:
           if ($file.Length -eq 0 -or $file.VersionInfo.ProductVersion.Trim() -ne $version) { throw 'Installer version mismatch.' }
           "INSTALLER=$($file.FullName)" >> $env:GITHUB_ENV
 
+      - name: Test release notes generator
+        shell: pwsh
+        run: .\tests\release-notes.ps1
+
+      - name: Generate Japanese release notes
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tags = @(gh api --paginate "repos/$env:GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name')
+          if ($LASTEXITCODE) { throw 'Could not list published releases.' }
+          $notes = .\.github\scripts\release-notes.ps1 -Tag $env:RELEASE_TAG -PublishedTags $tags
+          $notes | Set-Content -Encoding utf8NoBOM "$env:RUNNER_TEMP\release-notes.md"
+          $notes | Add-Content -Encoding utf8NoBOM $env:GITHUB_STEP_SUMMARY
+          $notes | ForEach-Object { Write-Host "  | $_" }
+
       - name: Publish installer to GitHub Releases
         if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$env:RELEASE_TAG" "$env:INSTALLER" --verify-tag --title "Madobe $($env:RELEASE_TAG.Substring(1))" --generate-notes
+        run: gh release create "$env:RELEASE_TAG" "$env:INSTALLER" --verify-tag --title "Madobe $($env:RELEASE_TAG.Substring(1))" --notes-file "$env:RUNNER_TEMP\release-notes.md"
