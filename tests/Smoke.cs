@@ -89,6 +89,8 @@ namespace Madobe {
         static extern IntPtr SendMessage(IntPtr hwnd,int message,IntPtr wParam,IntPtr lParam);
         [DllImport("user32")] static extern IntPtr WindowFromPoint(Point point);
         [DllImport("user32")] static extern IntPtr GetCapture();
+        [DllImport("user32")] static extern int GetScrollPos(IntPtr hwnd,int bar);
+        [DllImport("dwmapi")] static extern int DwmFlush();
         [DllImport("user32")] static extern void mouse_event(uint flags,uint x,uint y,uint data,UIntPtr extra);
         [DllImport("user32")] static extern IntPtr GetSystemMenu(IntPtr hwnd,bool revert);
         [DllImport("user32")] static extern uint GetMenuItemID(IntPtr menu,int position);
@@ -1455,6 +1457,67 @@ namespace Madobe {
                     Check(!menu.Visible,"keep the menu closed after clicking its row outside the dropdown");
                     ClickButton(row,() => menu.Visible,"reopen the color menu on the next click");
                     menu.Close();
+                    var font = (Button)dialog.Controls.Find("FontFamily0",true).Single();
+                    font.Focus();
+                    ClickButton(font,() => font.ContextMenuStrip.Visible,"open the font menu with the mouse");
+                    var list = FontList(font);
+                    Check(font.ContextMenuStrip.Renderer.GetType() == menu.Renderer.GetType() && list.Focused,
+                        "use the color menu theme and route keyboard input to the font list");
+                    var initial = font.Text;
+                    int index = list.TopIndex+2;
+                    if ((string)list.Items[index] == initial) index++;
+                    int position = 10 | ((index-list.TopIndex)*list.ItemHeight+4)<<16;
+                    SendMessage(list.Handle,0x200,IntPtr.Zero,(IntPtr)position);
+                    Check(list.SelectedIndex == index && font.Text == initial,"hover without applying the highlighted font");
+                    list.Update();
+                    int repaints = 0;
+                    list.DrawItem += (sender,e) => repaints++;
+                    for (int dx=1; dx<=10; dx++) SendMessage(list.Handle,0x200,IntPtr.Zero,(IntPtr)(position+dx));
+                    list.Update();
+                    Check(repaints == 0,"avoid repainting the same font while moving within a menu item");
+                    ScrollFontMenu(font,list);
+                    ClickButton(font,() => !font.Capture,"toggle the font menu from its selector");
+                    Check(!font.ContextMenuStrip.Visible && !list.Scrolling,"closing the font menu also stops wheel movement");
+                    font.PerformClick();
+                    var target = (string)list.Items[list.TopIndex+(position>>16)/list.ItemHeight];
+                    SendMessage(list.Handle,0x201,(IntPtr)1,(IntPtr)position);
+                    SendMessage(list.Handle,0x202,IntPtr.Zero,(IntPtr)position);
+                    Check(!font.ContextMenuStrip.Visible && font.Text == target,"apply a font on mouse click");
+                    var size = (TextBox)dialog.Controls.Find("FontSize0",true).Single();
+                    var arrows = size.Parent;
+                    size.Focus();
+                    Check(arrows.Height == font.Height && size.ForeColor == font.ForeColor && arrows.Controls.Count == 1,
+                        "draw both size arrows in the themed field without native button windows");
+                    int before = Int32.Parse(size.Text);
+                    int paints = 0;
+                    arrows.Paint += (sender,e) => paints++;
+                    foreach (int direction in new[]{1,-1}) {
+                        int y = direction == 1 ? arrows.Height/4 : 3*arrows.Height/4;
+                        var point = new IntPtr(arrows.Width-12 | (y<<16));
+                        SendMessage(arrows.Handle,0x200,IntPtr.Zero,point);
+                        arrows.Update();
+                        paints = 0;
+                        for (int dx=1; dx<=6; dx++) {
+                            SendMessage(arrows.Handle,0x200,IntPtr.Zero,point+dx);
+                            arrows.Update();
+                        }
+                        Check(paints == 0,"avoid repainting while hovering within one size arrow");
+                        SendMessage(arrows.Handle,0x201,(IntPtr)1,point);
+                        SendMessage(arrows.Handle,0x202,IntPtr.Zero,point);
+                        Check(size.Text == (direction == 1 ? before+1 : before).ToString() && !arrows.Capture,
+                            "adjust by one point with the "+(direction == 1 ? "up" : "down")+" button");
+                    }
+                    var original = Cursor.Position;
+                    var up = arrows.PointToScreen(new Point(arrows.Width-12,arrows.Height/4));
+                    Cursor.Position = up;
+                    try {
+                        PumpUntil(() => WindowFromPoint(Cursor.Position) == arrows.Handle,"move onto the increment arrow");
+                        mouse_event(2,0,0,0,UIntPtr.Zero);
+                        try { PumpUntil(() => Int32.Parse(size.Text) >= before+2,"repeat whole-point steps while holding the arrow"); }
+                        finally { mouse_event(4,0,0,0,UIntPtr.Zero); }
+                        PumpUntil(() => !arrows.Capture,"stop repeating on mouse release");
+                    } finally { if (Cursor.Position == up) Cursor.Position = original; }
+                    CheckSettingsScrollBar((Panel)fields.Parent);
                 });
                 SendMessage(frame.Handle,0x1a,IntPtr.Zero,IntPtr.Zero); // WM_SETTINGCHANGE
                 frame.Refresh();
@@ -1628,6 +1691,219 @@ namespace Madobe {
             try { store.SavePreferences(new Preferences(),new Preferences { VerticalScrollbar=true }); }
             catch (IOException) { rejected = true; }
             Check(rejected && File.ReadAllText(path) == damaged,"report damaged settings without overwriting on explicit save");
+        }
+
+        static SettingsDialog.FontListBox FontList(Button picker) {
+            return (SettingsDialog.FontListBox)((ToolStripControlHost)picker.ContextMenuStrip.Items[0]).Control;
+        }
+
+        static Bitmap ScrollBarPixels(Control control) {
+            control.Update();
+            DwmFlush();
+            var strip = new Bitmap(control.Width-control.ClientSize.Width,control.Height);
+            using (var g = Graphics.FromImage(strip))
+                g.CopyFromScreen(control.PointToScreen(new Point(control.ClientSize.Width,0)),Point.Empty,strip.Size);
+            return strip;
+        }
+
+        static void CheckSettingsScrollBar(Panel viewport) {
+            // Exercise the scrollbar even on screens tall enough to fit every setting.
+            viewport.AutoScrollMinSize = new Size(0,viewport.Height*2);
+            viewport.AutoScrollPosition = Point.Empty;
+            using (var top = ScrollBarPixels(viewport)) {
+                viewport.AutoScrollPosition = new Point(0,viewport.Height);
+                using (var bottom = ScrollBarPixels(viewport)) {
+                    Check(!SamePixels(top,bottom,new Rectangle(Point.Empty,top.Size)),
+                        "move the visible settings scrollbar with the settings panel");
+                    if (!SystemInformation.HighContrast)
+                        Check(EditorWindow.IsDark(top.GetPixel(top.Width/2,top.Height*3/4)) == EditorWindow.IsDark(viewport.BackColor),
+                            "match the settings scrollbar track to the dialog theme");
+                }
+            }
+        }
+
+        static void ScrollFontMenu(Button picker,SettingsDialog.FontListBox list) {
+            int height = list.ItemHeight, page = list.ClientSize.Height/height;
+            int lines = SystemInformation.MouseWheelScrollLines;
+            if (lines == 0 || list.Items.Count <= page) return;
+            int step = (lines < 0 ? page : Math.Min(page,lines))*height;
+            int limit = (list.Items.Count-page)*height;
+            var original = Cursor.Position;
+            var at = new Point(list.ClientSize.Width/2,height*3+height/2);
+            var screen = list.PointToScreen(at);
+            string initial = picker.Text;
+            Action<int> wheel = delta => SendMessage(list.Handle,0x20a,new IntPtr(delta<<16),ScreenPosition(list,at.X,at.Y));
+            try {
+                Cursor.Position = screen;
+                list.TopIndex = 0;
+                list.Update();
+                var positions = new List<int>();
+                var thumbPositions = new List<int>();
+                DrawItemEventHandler sample = (sender,e) => {
+                    if (e.Bounds.Y <= 0) {
+                        positions.Add(e.Index*height-e.Bounds.Y);
+                        thumbPositions.Add(GetScrollPos(list.Handle,1));
+                    }
+                };
+                list.DrawItem += sample;
+                for (int i=0; i<8; i++) wheel(-120);
+                PumpUntil(() => !list.Scrolling,"finish a burst of wheel input in the font list");
+                list.Update();
+                list.DrawItem -= sample;
+                Check(thumbPositions.SequenceEqual(positions.Select(p => p/height)),
+                    "keep the native scrollbar position in sync with the first visible font");
+                Check(list.ScrollPosition == Math.Min(limit,step*8) && picker.Text == initial,
+                    "combine wheel ticks without changing the applied font");
+                if (SystemInformation.IsComboBoxAnimationEnabled)
+                    Check(positions.Any(pos => pos%height != 0) && positions.SequenceEqual(positions.OrderBy(pos => pos)),
+                        "draw intermediate pixel positions without jumping back between frames");
+                wheel(-120);
+                int turn = list.ScrollPosition;
+                wheel(120);
+                PumpUntil(() => !list.Scrolling,"stop after reversing the font wheel");
+                Check(list.ScrollPosition == Math.Max(0,turn-step),"reverse immediately from the displayed position");
+                wheel(-30000);
+                PumpUntil(() => !list.Scrolling && list.ScrollPosition == limit,"clamp font scrolling at the last page");
+                // The native position can be correct even while the visible thumb is stale.
+                using (var end = ScrollBarPixels(list)) {
+                    if (!SystemInformation.HighContrast)
+                        Check(EditorWindow.IsDark(end.GetPixel(end.Width/4,end.Height/2)) == EditorWindow.IsDark(list.BackColor),
+                            "match the native scrollbar track to the font menu's light or dark theme");
+                    wheel(30000);
+                    PumpUntil(() => !list.Scrolling && list.ScrollPosition == 0,"clamp font scrolling at the first page");
+                    using (var start = ScrollBarPixels(list)) {
+                        int half = start.Height/2;
+                        Check(!SamePixels(start,end,new Rectangle(0,0,start.Width,half)) &&
+                            !SamePixels(start,end,new Rectangle(0,half,start.Width,half)),
+                            "repaint the visible font scrollbar thumb at both ends of the track");
+                    }
+                }
+                int middle = (list.Items.Count-page)/2;
+                wheel(-120);
+                SendMessage(list.Handle,0x115,new IntPtr((middle<<16)|5),IntPtr.Zero); // WM_VSCROLL, SB_THUMBTRACK
+                Check(!list.Scrolling && list.TopIndex == middle,"let dragging the thumb take over wheel scrolling");
+                SendMessage(list.Handle,0x115,new IntPtr(4),IntPtr.Zero); // SB_THUMBPOSITION
+                SendMessage(list.Handle,0x115,new IntPtr(8),IntPtr.Zero); // SB_ENDSCROLL
+                wheel(-30);
+                PumpUntil(() => !list.Scrolling,"finish a high-resolution wheel movement");
+                Check(list.ScrollPosition == Math.Min(limit,(int)Math.Round(step/4.0)),"honor fractional wheel ticks in pixels");
+                bool aligned = true;
+                DrawItemEventHandler verifyPosition = (sender,e) => {
+                    aligned &= e.Bounds.Top == e.Index*height-list.ScrollPosition;
+                };
+                list.DrawItem += verifyPosition;
+                SendMessage(list.Handle,0x200,IntPtr.Zero,(IntPtr)(10 | (height*5+height/2)<<16));
+                list.Update();
+                list.DrawItem -= verifyPosition;
+                Check(aligned,"align hover repaints with the pixel offset of the list");
+                int y = 2*height-1;
+                string expected = (string)list.Items[(list.ScrollPosition+y)/height];
+                var point = new IntPtr(10 | (y<<16));
+                SendMessage(list.Handle,0x201,(IntPtr)1,point);
+                SendMessage(list.Handle,0x202,IntPtr.Zero,point);
+                Check(!picker.ContextMenuStrip.Visible && picker.Text == expected,"click the visible font between whole-row positions");
+                picker.PerformClick();
+                wheel(-120);
+            } finally { if (Cursor.Position == screen) Cursor.Position = original; }
+        }
+
+        static void PickFont(SettingsDialog dialog,string button,string name) {
+            var picker = (Button)dialog.Controls.Find(button,true).Single();
+            picker.PerformClick();
+            var list = FontList(picker);
+            Check(picker.ContextMenuStrip.Visible && list.Height >= list.ItemHeight*10 &&
+                list.SelectedIndex == list.Items.IndexOf(picker.Text),"open the scrollable font list on the current choice");
+            list.SelectedItem = name;
+            var enter = Message.Create(list.Handle,0x100,(IntPtr)Keys.Enter,IntPtr.Zero);
+            if (!list.PreProcessMessage(ref enter)) SendMessage(list.Handle,enter.Msg,enter.WParam,enter.LParam);
+            Check(!picker.ContextMenuStrip.Visible && dialog.PendingSave == null,"confirm "+name+" without saving the dialog");
+        }
+
+        static void FontSettings(string dir) {
+            string state = Path.Combine(dir,"font-settings.json"), config = Path.Combine(dir,"font-settings.lua");
+            const string initial = "Consolas,Courier_New:h13.5";
+            string script = "vim.o.guifont='"+initial+"'\n";
+            File.WriteAllText(config,script);
+            var store = new SettingsStore(state);
+            Size saved = Size.Empty;
+            using (var frame = new EditorWindow(new[]{"-u",config},state)) {
+                var grid = ShowTestWindow(frame);
+                var gear = (Button)frame.Controls["CaptionSettings"];
+                Size original = grid.CellSize;
+                EditGuiSettings(frame,gear,false,dialog => {
+                    foreach (string field in new[]{"FontFamily0","FontSize0","AddFont"})
+                        SendMessage(dialog.Controls.Find(field,true).Single().Handle,0x20a,new IntPtr(-120<<16),IntPtr.Zero);
+                    Check(!dialog.Controls.Find("ResetFonts",true).Single().Enabled &&
+                        dialog.Controls.Find("FontFamily1",true).Single().Text == "Courier New" &&
+                        dialog.Controls.Find("FontSize0",true).Single().Text == "14",
+                        "show the rounded shared size without overriding Neovim when scrolling");
+                    ((Button)dialog.AcceptButton).PerformClick();
+                });
+                Check(store.Load().Preferences.GuiFont == null,"do not pin an unedited Neovim font on save");
+                EditGuiSettings(frame,gear,false,dialog => {
+                    var size = (TextBox)dialog.Controls.Find("FontSize0",true).Single();
+                    size.Focus();
+                    size.Text = "16.5";
+                    Check(size.Text == "14" && grid.CellSize == original,"reject pasted decimal font sizes without previewing them");
+                    SendMessage(size.Handle,0x100,(IntPtr)Keys.Up,IntPtr.Zero);
+                    Check(size.Text == "15","increase the size by one point with the keyboard");
+                    SendMessage(size.Handle,0x100,(IntPtr)Keys.Down,IntPtr.Zero);
+                    Check(size.Text == "14","decrease the size by one point with the keyboard");
+                    size.Text = "24";
+                    Check(grid.CellSize.Height > original.Height && store.Load().Preferences.GuiFont == null,
+                        "preview a typed point size before leaving the field or saving");
+                    ((Button)dialog.Controls.Find("FontDown0",true).Single()).PerformClick();
+                    Check(dialog.Controls.Find("FontFamily0",true).Single().Text == "Courier New" &&
+                        dialog.Controls.Find("FontSize1",true).Single().Text == "24",
+                        "move a font with its own point size");
+                    Check((string)Eval(grid.Engine,"return vim.o.guifont") == initial,"leave guifont untouched during preview");
+                    ((Button)dialog.CancelButton).PerformClick();
+                });
+                Check(grid.CellSize == original && store.Load().Preferences.GuiFont == null,"cancel the font preview");
+                EditGuiSettings(frame,gear,false,dialog => {
+                    ((Button)dialog.Controls.Find("RemoveFont1",true).Single()).PerformClick();
+                    PickFont(dialog,"FontFamily0","Courier New");
+                    PickFont(dialog,"AddFont","Consolas");
+                    dialog.Controls.Find("FontSize1",true).Single().Text = "21";
+                    ((Button)dialog.Controls.Find("FontUp1",true).Single()).PerformClick();
+                    saved = grid.CellSize;
+                    Check(saved.Height > original.Height && dialog.Controls.Find("FontFamily0",true).Single().Text == "Consolas",
+                        "preview an added fallback as the primary font");
+                    ((Button)dialog.AcceptButton).PerformClick();
+                });
+                Check(store.Load().Preferences.GuiFont == "Consolas:h21,Courier New:h14" && grid.CellSize == saved &&
+                    (string)Eval(grid.Engine,"return vim.o.guifont") == initial,"persist the font list only in Madobe");
+                grid.Engine.Notify("nvim_command","qa!");
+                PumpUntil(() => frame.IsDisposed,"close the font preview window");
+            }
+            using (var frame = new EditorWindow(new[]{"-u",config},state)) {
+                var grid = ShowTestWindow(frame);
+                var gear = (Button)frame.Controls["CaptionSettings"];
+                Check(grid.CellSize == saved && grid.NvimFont == initial,"prefer the saved font over init.lua on startup");
+                EditGuiSettings(frame,gear,false,dialog => {
+                    Eval(grid.Engine,"vim.o.guifont='Consolas:h10'");
+                    PumpUntil(() => grid.NvimFont == "Consolas:h10","track Neovim changes beneath the override");
+                    Check(grid.CellSize == saved,"keep the override across Neovim font changes");
+                    ((Button)dialog.Controls.Find("ResetFonts",true).Single()).PerformClick();
+                    Check(grid.CellSize.Height < saved.Height && dialog.Controls.Find("FontSize0",true).Single().Text == "10",
+                        "preview the latest Neovim font when resetting");
+                    Eval(grid.Engine,"vim.o.guifont='Consolas:h14'");
+                    PumpUntil(() => dialog.Controls.Find("FontSize0",true).Single().Text == "14",
+                        "refresh the inherited size while settings are open");
+                    dialog.Close();
+                });
+                Check(grid.CellSize == saved,"restore the saved font when closing without saving a reset");
+                EditGuiSettings(frame,gear,false,dialog => {
+                    ((Button)dialog.Controls.Find("ResetFonts",true).Single()).PerformClick();
+                    ((Button)dialog.AcceptButton).PerformClick();
+                });
+                Check(!File.ReadAllText(state).Contains("guifont") && File.ReadAllText(config) == script,
+                    "remove the saved override and preserve the Neovim configuration");
+                Eval(grid.Engine,"vim.o.guifont='Consolas:h30'");
+                PumpUntil(() => grid.CellSize.Height > saved.Height,"follow Neovim again after saving the reset");
+                grid.Engine.Notify("nvim_command","qa!");
+                PumpUntil(() => frame.IsDisposed,"close the font reset window");
+            }
         }
 
         static void ChangeGuiSettings(string dir) {
@@ -2576,7 +2852,8 @@ namespace Madobe {
                             MousePointer(args[0]);
                         }
                         else {
-                            SettingsPersistence(args[0]); Updates(args[0]); StartupErrors(args[0]); StartupPresentation(args[0]); ChangeGuiSettings(args[0]); Scrollbars(args[0]);
+                            SettingsPersistence(args[0]); Updates(args[0]); StartupErrors(args[0]); StartupPresentation(args[0]);
+                            FontSettings(args[0]); ChangeGuiSettings(args[0]); Scrollbars(args[0]);
                             CachedRowScrolling(); JapaneseRowPixels(); InputDamage(false); InputDamage(true);
                             PresentationDamage(); ProgrammingLigatures(args[0]);
                             AttachToServer(args[0]); FontFamilyNames(); Candidates(); Editor(args[0]); IconFallback(args[0]);

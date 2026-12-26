@@ -139,6 +139,7 @@ namespace Madobe {
 
         void PreviewAppearance(Preferences preferences) {
             SetTitleBackground(preferences.TitleBackground);
+            grid.SetFontOverride(preferences.GuiFont);
             grid.SetLigatures(preferences.Ligatures);
             grid.SetCursorColors(preferences.HalfWidthCursor,preferences.FullWidthCursor);
             SetVerticalScrollbar(preferences.VerticalScrollbar);
@@ -156,14 +157,18 @@ namespace Madobe {
             // Other windows may have saved since this one opened. Only preview the
             // appearance until Save succeeds, so Cancel also preserves IME history.
             var baseline = settingsStore.Load().Preferences;
-            using (var dialog = new SettingsDialog(baseline,grid.BackColor,grid.DefaultForeground,
+            using (var dialog = new SettingsDialog(baseline,grid,
                 edited => settingsStore.SavePreferences(baseline,edited))) {
                 settingsDialog = dialog;
                 dialog.Preview += PreviewAppearance;
+                grid.NvimFontChanged += dialog.RefreshNvimFont;
                 try {
                     PreviewAppearance(baseline);
                     dialog.ShowDialog(this);
-                } finally { settingsDialog = null; }
+                } finally {
+                    grid.NvimFontChanged -= dialog.RefreshNvimFont;
+                    settingsDialog = null;
+                }
                 if (stopped || IsDisposed) {
                     if (dialog.PendingUpdate != null) dialog.PendingUpdate.Dispose();
                     return;

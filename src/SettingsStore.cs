@@ -11,6 +11,7 @@ namespace Madobe {
     [DataContract]
     internal sealed class Preferences {
         [DataMember(Name="verticalScrollbar")] internal bool VerticalScrollbar;
+        [DataMember(Name="guifont",EmitDefaultValue=false)] internal string GuiFont;
         [DataMember(Name="ligatures")] internal bool Ligatures;
         [DataMember(Name="titleBackground")] internal string TitleBackground;
         [DataMember(Name="restoreInsertIme")] internal bool RestoreInsertIme;
@@ -33,6 +34,7 @@ namespace Madobe {
 
         internal void MergeChanges(Preferences baseline,Preferences edited) {
             if (edited.VerticalScrollbar != baseline.VerticalScrollbar) VerticalScrollbar = edited.VerticalScrollbar;
+            if (edited.GuiFont != baseline.GuiFont) GuiFont = edited.GuiFont;
             if (edited.Ligatures != baseline.Ligatures) Ligatures = edited.Ligatures;
             if (edited.TitleBackground != baseline.TitleBackground) TitleBackground = edited.TitleBackground;
             if (edited.RestoreInsertIme != baseline.RestoreInsertIme) RestoreInsertIme = edited.RestoreInsertIme;
@@ -68,6 +70,7 @@ namespace Madobe {
                         throw new SerializationException();
                     var settings = (Settings)new DataContractJsonSerializer(typeof(Settings)).ReadObject(reader);
                     if (settings.Preferences == null) settings.Preferences = new Preferences();
+                    if (String.IsNullOrWhiteSpace(settings.Preferences.GuiFont)) settings.Preferences.GuiFont = null;
                     return settings;
                 }
             } catch (FileNotFoundException) { return new Settings(); }

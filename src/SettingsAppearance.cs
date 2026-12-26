@@ -48,11 +48,20 @@ namespace Madobe {
 
         Palette theme = new Palette();
         [DllImport("dwmapi")] static extern int DwmSetWindowAttribute(IntPtr hwnd,int attribute,ref int value,int size);
+        [DllImport("uxtheme",CharSet=CharSet.Unicode,ExactSpelling=true)]
+        static extern int SetWindowTheme(IntPtr hwnd,string subAppName,string subIdList);
+
+        void ApplyScrollBarTheme(Control control) {
+            // Native scrollbars ignore BackColor. Keep the system theme in light and high-contrast modes.
+            SetWindowTheme(control.Handle,theme.Dark ? "DarkMode_Explorer" : null,null);
+        }
 
         void ApplyTheme() {
             BackColor = theme.Background;
             ForeColor = theme.Text;
             actions.BackColor = theme.Surface;
+            if (viewport.IsHandleCreated) ApplyScrollBarTheme(viewport);
+            if (fontEditor != null) fontEditor.ApplyTheme();
             int dark = theme.Dark ? 1 : 0;
             int caption = SystemInformation.HighContrast ? -1 : ColorTranslator.ToWin32(BackColor);
             DwmSetWindowAttribute(Handle,20,ref dark,sizeof(int));
@@ -146,37 +155,192 @@ namespace Madobe {
             }
         }
 
-        sealed class ColorRow : Button {
+        void DrawChevron(Graphics g,int x,int y,bool up,Color color) {
+            int d = Px(4), dy = up ? -d/2 : d/2;
+            using (var pen = new Pen(color,1.2f*DeviceDpi/96))
+                g.DrawLines(pen,new[]{new Point(x-d,y-dy),new Point(x,y+dy),new Point(x+d,y-dy)});
+        }
+
+        sealed class FontSizeField : Panel {
+            readonly SettingsDialog owner;
+            internal readonly TextBox Input = new TextBox { BorderStyle=BorderStyle.None };
+            readonly Timer repeat = new Timer();
+            int hot, pressed, points;
+
+            internal FontSizeField(SettingsDialog owner,string name,string label,Action<int> change) {
+                this.owner = owner;
+                Dock = DockStyle.Fill;
+                DoubleBuffered = true;
+                Input.Name = name;
+                Input.AccessibleName = label;
+                Input.Enter += (sender,e) => Invalidate();
+                Input.Leave += (sender,e) => {
+                    Input.Text = points.ToString();
+                    Invalidate();
+                };
+                Input.KeyPress += (sender,e) => {
+                    if (!Char.IsControl(e.KeyChar) && (e.KeyChar < '0' || e.KeyChar > '9')) e.Handled = true;
+                };
+                Input.PreviewKeyDown += (sender,e) => {
+                    if (e.KeyCode == Keys.Up || e.KeyCode == Keys.Down) e.IsInputKey = true;
+                };
+                Input.KeyDown += (sender,e) => {
+                    if (e.KeyCode != Keys.Up && e.KeyCode != Keys.Down) return;
+                    Step(e.KeyCode == Keys.Up ? 1 : -1);
+                    e.SuppressKeyPress = true;
+                };
+                Input.TextChanged += (sender,e) => {
+                    if (Input.TextLength == 0) return;
+                    int value;
+                    if (!Int32.TryParse(Input.Text,System.Globalization.NumberStyles.None,
+                        System.Globalization.CultureInfo.InvariantCulture,out value) || value > FontChoice.MaxPoints) {
+                        Input.Text = points.ToString();
+                        Input.SelectAll();
+                        return;
+                    }
+                    // Allow the first digit of a two-digit size while typing.
+                    if (value < FontChoice.MinPoints || value == points) return;
+                    points = value;
+                    change(value);
+                };
+                repeat.Tick += (sender,e) => {
+                    repeat.Interval = 80;
+                    if (pressed != 0 && hot == pressed) Step(pressed);
+                };
+                Controls.Add(Input);
+            }
+
+            internal void SetPoints(int value) {
+                points = value;
+                Input.Text = value.ToString();
+            }
+
+            void Step(int direction) {
+                Input.Text = Math.Max(FontChoice.MinPoints,Math.Min(FontChoice.MaxPoints,points+direction)).ToString();
+                Input.SelectAll();
+            }
+
+            protected override void OnLayout(LayoutEventArgs e) {
+                base.OnLayout(e);
+                if (owner == null) return;
+                Input.SetBounds(owner.Px(9),(Height-Input.Height)/2,Math.Max(1,Width-owner.Px(35)),Input.Height);
+            }
+
+            int ArrowAt(Point point) {
+                if (!ClientRectangle.Contains(point) || point.X < Width-owner.Px(25)) return 0;
+                return point.Y < Height/2 ? 1 : -1;
+            }
+
+            void SetHot(int direction) {
+                if (hot == direction) return;
+                hot = direction;
+                Invalidate();
+            }
+
+            protected override void OnMouseMove(MouseEventArgs e) {
+                base.OnMouseMove(e);
+                SetHot(ArrowAt(e.Location));
+            }
+
+            protected override void OnMouseLeave(EventArgs e) {
+                base.OnMouseLeave(e);
+                SetHot(0);
+            }
+
+            protected override void OnMouseDown(MouseEventArgs e) {
+                base.OnMouseDown(e);
+                if (e.Button != MouseButtons.Left) return;
+                Input.Focus();
+                pressed = ArrowAt(e.Location);
+                if (pressed == 0) return;
+                hot = pressed;
+                Capture = true;
+                Step(pressed);
+                repeat.Interval = 400;
+                repeat.Start();
+                Invalidate();
+            }
+
+            protected override void OnMouseCaptureChanged(EventArgs e) {
+                base.OnMouseCaptureChanged(e);
+                if (Capture || pressed == 0) return;
+                repeat.Stop();
+                pressed = 0;
+                Invalidate();
+            }
+
+            protected override void Dispose(bool disposing) {
+                if (disposing) repeat.Dispose();
+                base.Dispose(disposing);
+            }
+
+            protected override void OnPaintBackground(PaintEventArgs e) {
+                var p = owner.theme;
+                var g = e.Graphics;
+                g.Clear(p.Surface);
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                Box(g,ClientRectangle,owner.Px(4),p.Control,ContainsFocus ? p.Accent : p.Outline);
+                int half = Height/2, x = Width-owner.Px(14);
+                if (hot != 0 && Enabled) {
+                    var bounds = new Rectangle(x-owner.Px(10),hot > 0 ? owner.Px(2) : half,owner.Px(20),half-owner.Px(2));
+                    Box(g,bounds,owner.Px(3),pressed == hot ? p.Outline : p.Hover,Color.Transparent);
+                }
+                var ink = Enabled ? p.Text : p.Secondary;
+                owner.DrawChevron(g,x,half/2+1,true,ink);
+                owner.DrawChevron(g,x,half+half/2-1,false,ink);
+            }
+        }
+
+        sealed class SelectorButton : Button {
             readonly SettingsDialog owner;
             readonly string icon;
             internal Color Sample;
             internal string Value;
             internal Rectangle Selector {
                 get {
+                    if (icon == null) return ClientRectangle;
                     int w = owner.Px(204), h = owner.Px(34);
                     return new Rectangle(Width-owner.Px(16)-w,(Height-h)/2,w,h);
                 }
             }
-            internal ColorRow(SettingsDialog owner,string icon) {
+            internal SelectorButton(SettingsDialog owner,string icon=null) {
                 this.owner = owner;
                 this.icon = icon;
+                FlatStyle = FlatStyle.Flat;
+                DoubleBuffered = true;
                 AccessibleRole = AccessibleRole.ButtonDropDown;
+            }
+
+            protected override bool ProcessCmdKey(ref Message msg,Keys keyData) {
+                if (keyData == Keys.F4 || keyData == (Keys.Alt | Keys.Down)) {
+                    PerformClick();
+                    return true;
+                }
+                return base.ProcessCmdKey(ref msg,keyData);
             }
 
             protected override void OnPaint(PaintEventArgs e) {
                 var g = e.Graphics;
                 var p = owner.theme;
                 var box = Selector;
-                owner.DrawRow(g,this,icon,null,box.Left);
-                Box(g,box,owner.Px(4),p.Control,p.Outline);
-                int size = owner.Px(14);
-                Box(g,new Rectangle(box.Left+owner.Px(11),(Height-size)/2,size,size),owner.Px(3),Sample,Color.FromArgb(55,p.Text));
-                TextRenderer.DrawText(g,Value,Font,new Rectangle(box.Left+owner.Px(33),0,box.Width-owner.Px(58),Height),
-                    p.Text,LeftText | TextFormatFlags.SingleLine);
-                int x = box.Right-owner.Px(16), y = Height/2, d = owner.Px(4);
-                using (var pen = new Pen(p.Text,1.2f*DeviceDpi/96))
-                    g.DrawLines(pen,new[]{new Point(x-d,y-d/2),new Point(x,y+d/2),new Point(x+d,y-d/2)});
-                if (Focused && ShowFocusCues) ControlPaint.DrawFocusRectangle(g,Rectangle.Inflate(box,2,2),p.Text,p.Surface);
+                if (icon != null) owner.DrawRow(g,this,icon,null,box.Left);
+                else {
+                    g.Clear(p.Surface);
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                }
+                Box(g,box,owner.Px(4),icon == null && Hot(this) ? p.Hover : p.Control,p.Outline);
+                int left = box.Left+owner.Px(11);
+                if (!Sample.IsEmpty) {
+                    int size = owner.Px(14);
+                    Box(g,new Rectangle(left,(Height-size)/2,size,size),owner.Px(3),Sample,Color.FromArgb(55,p.Text));
+                    left += owner.Px(22);
+                }
+                TextRenderer.DrawText(g,Value ?? Text,Font,new Rectangle(left,0,box.Right-owner.Px(25)-left,Height),
+                    p.Text,TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis |
+                    TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+                owner.DrawChevron(g,box.Right-owner.Px(16),Height/2,false,p.Text);
+                int focus = icon == null ? -3 : 2;
+                if (Focused && ShowFocusCues) ControlPaint.DrawFocusRectangle(g,Rectangle.Inflate(box,focus,focus),p.Text,p.Surface);
             }
         }
 
@@ -229,7 +393,7 @@ namespace Madobe {
                 Color fill = primary ? p.Accent : p.Control, ink = primary ? p.OnAccent : p.Text;
                 Box(g,ClientRectangle,owner.Px(4),fill,primary ? fill : p.Outline);
                 if (Hot(this)) Box(g,ClientRectangle,owner.Px(4),Color.FromArgb(Capture ? 38 : 18,ink),Color.Transparent);
-                TextRenderer.DrawText(g,Text,Font,ClientRectangle,ink,Center);
+                TextRenderer.DrawText(g,Text,Font,ClientRectangle,Enabled ? ink : p.Secondary,Center);
                 if (Focused && ShowFocusCues) ControlPaint.DrawFocusRectangle(g,Rectangle.Inflate(ClientRectangle,-3,-3),ink,fill);
             }
         }
@@ -247,8 +411,20 @@ namespace Madobe {
                 e.TextColor = e.Item.Selected ? theme.OnAccent : theme.Text;
                 base.OnRenderItemText(e);
             }
+            static void DrawCheck(Graphics g,Font font,Rectangle bounds,Color color) {
+                TextRenderer.DrawText(g,"✓",font,bounds,color,Center);
+            }
+            internal void DrawFontItem(DrawItemEventArgs e,string name,bool current,int checkWidth) {
+                bool selected = (e.State & DrawItemState.Selected) != 0;
+                var ink = selected ? theme.OnAccent : theme.Text;
+                var bounds = e.Bounds;
+                if (selected) using (var brush = new SolidBrush(theme.Accent)) e.Graphics.FillRectangle(brush,bounds);
+                if (current) DrawCheck(e.Graphics,e.Font,new Rectangle(bounds.X,bounds.Y,checkWidth,bounds.Height),ink);
+                TextRenderer.DrawText(e.Graphics,name,e.Font,new Rectangle(bounds.X+checkWidth,bounds.Y,bounds.Width-checkWidth,bounds.Height),
+                    ink,TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+            }
             protected override void OnRenderItemCheck(ToolStripItemImageRenderEventArgs e) {
-                TextRenderer.DrawText(e.Graphics,"✓",e.Item.Font,e.ImageRectangle,e.Item.Selected ? theme.OnAccent : theme.Text,Center);
+                DrawCheck(e.Graphics,e.Item.Font,e.ImageRectangle,e.Item.Selected ? theme.OnAccent : theme.Text);
             }
         }
     }

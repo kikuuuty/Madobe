@@ -31,6 +31,9 @@ namespace Madobe {
         readonly StringBuilder runText = new StringBuilder();
         readonly Dictionary<int,Style> styles = new Dictionary<int,Style>();
         readonly GridFontSet fonts = new GridFontSet();
+        string nvimFont = "", fontOverride;
+        internal string NvimFont { get { return nvimFont; } }
+        internal event Action NvimFontChanged;
         readonly Dictionary<FontStyle,bool> fixedPitchStyles = new Dictionary<FontStyle,bool>();
         readonly Dictionary<KeyValuePair<UnderlineStyle,Color>,TextureBrush> underlineBrushes =
             new Dictionary<KeyValuePair<UnderlineStyle,Color>,TextureBrush>();
@@ -81,6 +84,13 @@ namespace Madobe {
         protected override void OnHandleDestroyed(EventArgs e) {
             presenter.Dispose();
             base.OnHandleDestroyed(e);
+        }
+        internal void SetFontOverride(string value) {
+            fontOverride = value;
+            ApplyFont();
+        }
+        void ApplyFont() {
+            if (fonts.Configure(fontOverride ?? nvimFont)) MeasureGrid();
         }
         public void MeasureGrid() {
             if (!IsHandleCreated) return;
@@ -175,7 +185,11 @@ namespace Madobe {
                         if (!mouseHide) ShowMousePointer();
                     }
                     if ((string)p[0] == "ambiwidth" || (string)p[0] == "emoji") RemeasurePreedit();
-                    if ((string)p[0] == "guifont" && fonts.Configure((string)p[1])) MeasureGrid();
+                    if ((string)p[0] == "guifont" && nvimFont != (string)p[1]) {
+                        nvimFont = (string)p[1];
+                        ApplyFont();
+                        if (NvimFontChanged != null) NvimFontChanged();
+                    }
                     if ((string)p[0] == "linespace" && I(p[1]) != lineSpace) {
                         lineSpace = Math.Max(-20,Math.Min(100,I(p[1])));
                         MeasureGrid();

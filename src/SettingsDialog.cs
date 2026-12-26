@@ -24,7 +24,7 @@ namespace Madobe {
         readonly CancellationTokenSource updateCancellation = new CancellationTokenSource();
         UpdateRelease available;
 
-        internal SettingsDialog(Preferences preferences,Color editorBackground,Color editorForeground,Func<Preferences,Preferences> savePreferences) {
+        internal SettingsDialog(Preferences preferences,EditorGrid grid,Func<Preferences,Preferences> savePreferences) {
             this.savePreferences = savePreferences;
             edited = preferences.Copy();
             Text = "Madobe の設定";
@@ -49,15 +49,18 @@ namespace Madobe {
             AddHeading("表示");
             AddChoice("\uE8CB","縦スクロールバー",edited.VerticalScrollbar,value => edited.VerticalScrollbar = value,true);
             AddChoice("\uE8D2","フォントの合字",edited.Ligatures,value => edited.Ligatures = value,true);
-            AddColor("\uE737","タイトルバーの背景色","エディターに合わせる","固定色",edited.TitleBackground,editorBackground,
+            AddColor("\uE737","タイトルバーの背景色","エディターに合わせる","固定色",edited.TitleBackground,grid.BackColor,
                 value => edited.TitleBackground = value);
+            AddHeading("フォント（上から順に使用）");
+            fontEditor = new FontEditor(this,grid);
+            fields.Controls.Add(fontEditor);
             AddHeading("日本語入力");
             AddChoice("\uE81C","前回の IME 状態を復元",edited.RestoreInsertIme,
                 value => edited.RestoreInsertIme = value,false,"挿入・置換モードに戻ったとき");
             AddChoice("\uE756","コマンドラインと検索で IME を許可",edited.CommandLineIme,
                 value => edited.CommandLineIme = value,false);
             AddColor("\uE943","半角・直接入力のカーソル色","Neovim の設定色","指定色",edited.HalfWidthCursor,
-                editorForeground,value => edited.HalfWidthCursor = value);
+                grid.DefaultForeground,value => edited.HalfWidthCursor = value);
             AddColor("\uE8AC","全角入力のカーソル色","既定のオレンジ","指定色",edited.FullWidthCursor,
                 EditorGrid.DefaultFullWidthCursor,value => edited.FullWidthCursor = value);
             AddHeading("アップデート");
@@ -82,6 +85,7 @@ namespace Madobe {
             actions.Controls.Add(cancel);
             actions.Controls.Add(save);
             viewport.Dock = DockStyle.Fill;
+            viewport.HandleCreated += (sender,e) => ApplyScrollBarTheme(viewport);
             viewport.AutoScroll = true;
             viewport.Controls.Add(fields);
             Controls.Add(viewport);
@@ -171,13 +175,16 @@ namespace Madobe {
             viewport.PerformLayout();
             int height = fields.GetPreferredSize(new Size(viewport.ClientSize.Width,0)).Height + actions.Height;
             int availableHeight = Math.Max(1,area.Height-margin.Height);
-            viewport.AutoScroll = height > availableHeight;
+            int inset = Px(18);
+            int belowCaption = Owner.PointToScreen(new Point(0,Owner.Padding.Top)).Y+inset;
+            int belowHeight = area.Bottom-belowCaption-margin.Height;
+            if (belowHeight >= Px(480)) availableHeight = Math.Min(availableHeight,belowHeight);
+            // Adding fallback fonts can grow the form content after it opens.
+            viewport.AutoScroll = true;
             ClientSize = new Size(ClientSize.Width,Math.Min(height,availableHeight));
-            int inset = 18 * DeviceDpi / 96;
             int left = Owner.Right-Width-inset;
             if (Width+inset > Owner.Width) left = Owner.Left+(Owner.Width-Width)/2;
             int top = Owner.Top+(Owner.Height-Height)/2;
-            int belowCaption = Owner.PointToScreen(new Point(0,Owner.Padding.Top)).Y+inset;
             if (belowCaption+Height <= area.Bottom) top = Math.Max(top,belowCaption);
             Location = new Point(Math.Max(area.Left,Math.Min(area.Right-Width,left)),
                 Math.Max(area.Top,Math.Min(area.Bottom-Height,top)));
@@ -207,9 +214,8 @@ namespace Madobe {
 
         void AddColor(string icon,string label,string automatic,string custom,string value,Color fallback,Action<string> change) {
             Color color = EditorGrid.ParseColor(value,fallback);
-            var row = new ColorRow(this,icon) { Text=label };
-            var menu = new ContextMenuStrip { ShowImageMargin=false,ShowCheckMargin=true,Font=body };
-            row.Disposed += (sender,e) => menu.Dispose();
+            var row = new SelectorButton(this,icon) { Text=label };
+            var menu = SelectorMenu(row);
             var reset = new ToolStripMenuItem(automatic);
             var pick = new ToolStripMenuItem(custom+"を選択…");
             menu.Items.AddRange(new ToolStripItem[]{reset,pick});
@@ -236,6 +242,12 @@ namespace Madobe {
                     if (Preview != null) Preview(edited);
                 }
             };
+            AddRow(row);
+        }
+
+        ContextMenuStrip SelectorMenu(SelectorButton row) {
+            var menu = new ContextMenuStrip { ShowImageMargin=false,ShowCheckMargin=true,Font=body };
+            row.Disposed += (sender,e) => menu.Dispose();
             row.ContextMenuStrip = menu;
             menu.Opening += (sender,e) => {
                 menu.Renderer = new MenuRenderer(theme);
@@ -251,7 +263,7 @@ namespace Madobe {
                 if (menu.Visible) menu.Close();
                 else menu.Show(row,row.Selector.Left,row.Selector.Bottom);
             };
-            AddRow(row);
+            return menu;
         }
 
         static string HexColor(Color color) { return String.Format("#{0:X2}{1:X2}{2:X2}",color.R,color.G,color.B); }

@@ -13,19 +13,17 @@ using Media = System.Windows.Media;
 [assembly: System.Windows.Media.DisableDpiAwareness]
 
 namespace Madobe {
-    internal sealed class GridFont : IDisposable {
-        public readonly Dictionary<FontStyle,Font> Faces = new Dictionary<FontStyle,Font>();
-        readonly Dictionary<FontStyle,Media.GlyphTypeface> glyphFaces = new Dictionary<FontStyle,Media.GlyphTypeface>();
-        readonly Dictionary<FontStyle,LigatureFont> ligatureFonts = new Dictionary<FontStyle,LigatureFont>();
-        readonly string fontFile;
-        PrivateFontCollection privateFonts;
-        FontFamily privateFamily;
-        Media.GlyphTypeface privateFace;
-        IntPtr privateGdiFont;
-        string family;
-        public float? Points { get; private set; }
+    internal sealed class FontChoice {
+        internal const string DefaultFamily = "Consolas";
+        internal const int DefaultPoints = 12, MinPoints = 4, MaxPoints = 96;
+        internal string Name;
+        internal float? Points;
+        internal bool Missing;
 
-        public GridFont(string fontFile = null) { this.fontFile = fontFile; }
+        internal string ToOption() {
+            return Name.Replace("\\","\\\\").Replace(",","\\,") +
+                (Points.HasValue ? ":h"+Points.Value.ToString(CultureInfo.InvariantCulture) : "");
+        }
 
         static string InstalledFamily(string name) {
             try { using (var installed = new FontFamily(name)) return installed.Name; }
@@ -70,12 +68,12 @@ namespace Madobe {
                 float h;
                 if (parts[i].StartsWith("h") && Single.TryParse(parts[i].Substring(1),
                     NumberStyles.AllowDecimalPoint,CultureInfo.InvariantCulture,out h) && !Single.IsNaN(h))
-                    points = Math.Max(4,Math.Min(96,h));
+                    points = Math.Max(MinPoints,Math.Min(MaxPoints,h));
             }
             return points;
         }
 
-        public static IEnumerable<GridFont> Parse(string value) {
+        internal static IEnumerable<FontChoice> Parse(string value) {
             var choices = FontChoices(value).Select(choice => choice.Split(':'))
                 .Where(parts => !String.IsNullOrWhiteSpace(parts[0])).ToArray();
             var points = Array.ConvertAll(choices,ParsePoints);
@@ -89,9 +87,27 @@ namespace Madobe {
                     string spaced = candidate.Replace('_',' ');
                     name = InstalledFamily(spaced) ?? TypographicFamily(spaced);
                 }
-                if (name == null) continue;
-                yield return new GridFont { family = name, Points = points[i] ?? sharedPoints };
+                yield return new FontChoice { Name = name ?? candidate, Missing = name == null, Points = points[i] ?? sharedPoints };
             }
+        }
+    }
+
+    internal sealed class GridFont : IDisposable {
+        public readonly Dictionary<FontStyle,Font> Faces = new Dictionary<FontStyle,Font>();
+        readonly Dictionary<FontStyle,Media.GlyphTypeface> glyphFaces = new Dictionary<FontStyle,Media.GlyphTypeface>();
+        readonly Dictionary<FontStyle,LigatureFont> ligatureFonts = new Dictionary<FontStyle,LigatureFont>();
+        readonly string fontFile;
+        PrivateFontCollection privateFonts;
+        FontFamily privateFamily;
+        Media.GlyphTypeface privateFace;
+        IntPtr privateGdiFont;
+        readonly string family;
+        public float? Points { get; private set; }
+
+        public GridFont(string fontFile = null) { this.fontFile = fontFile; }
+        public GridFont(FontChoice choice) {
+            family = choice.Name;
+            Points = choice.Points;
         }
 
         public void Rebuild(float dpi,float defaultPoints,string defaultFamily = null) {
@@ -202,7 +218,7 @@ namespace Madobe {
 
         public bool Configure(string value) {
             if (value == option) return false;
-            var next = GridFont.Parse(value).ToArray();
+            var next = FontChoice.Parse(value).Where(choice => !choice.Missing).Select(choice => new GridFont(choice)).ToArray();
             foreach (var font in configured) font.Dispose();
             configured = next.Length == 0 ? new[]{new GridFont()} : next;
             option = value;
@@ -211,8 +227,8 @@ namespace Madobe {
 
         public void Rebuild(float dpi) {
             ClearSelections();
-            float points = Primary.Points ?? 12;
-            Primary.Rebuild(dpi,points,"Consolas");
+            float points = Primary.Points ?? FontChoice.DefaultPoints;
+            Primary.Rebuild(dpi,points,FontChoice.DefaultFamily);
             MaxTextHeight = Primary.Faces[FontStyle.Regular].Height;
             for (int i=1; i<configured.Length; i++) {
                 configured[i].Rebuild(dpi,points);
