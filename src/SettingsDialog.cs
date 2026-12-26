@@ -242,7 +242,15 @@ namespace Madobe {
                 menu.ForeColor = theme.Text;
                 menu.MinimumSize = new Size(row.Selector.Width,0);
             };
-            row.Click += (sender,e) => menu.Show(row,row.Selector.Left,row.Selector.Bottom);
+            // Let the row toggle the menu on click. Auto-closing on mouse-down would reopen it on release.
+            menu.Closing += (sender,e) => {
+                if (e.CloseReason == ToolStripDropDownCloseReason.AppClicked && Hot(row) && MouseButtons == MouseButtons.Left)
+                    e.Cancel = true;
+            };
+            row.Click += (sender,e) => {
+                if (menu.Visible) menu.Close();
+                else menu.Show(row,row.Selector.Left,row.Selector.Bottom);
+            };
             AddRow(row);
         }
 

@@ -1337,14 +1337,15 @@ namespace Madobe {
             return content.PointToScreen(Point.Empty).Y-bounds.Top;
         }
 
-        static void ClickCaptionButton(Button button,Func<bool> result,string name,bool nearTop=false) {
+        static void ClickButton(Button button,Func<bool> result,string name,bool nearTop=false) {
             var original = Cursor.Position;
+            var label = String.IsNullOrEmpty(button.Name) ? button.Text : button.Name;
             var point = button.PointToScreen(new Point(button.Width/2,nearTop ? 2 : button.Height/2));
             Cursor.Position = point;
             try {
-                PumpUntil(() => WindowFromPoint(Cursor.Position) == button.Handle,"place the mouse over "+button.Name);
+                PumpUntil(() => WindowFromPoint(Cursor.Position) == button.Handle,"place the mouse over "+label);
                 mouse_event(2,0,0,0,UIntPtr.Zero); // MOUSEEVENTF_LEFTDOWN
-                try { PumpUntil(() => GetCapture() == button.Handle,"deliver mouse-down to "+button.Name); }
+                try { PumpUntil(() => GetCapture() == button.Handle,"deliver mouse-down to "+label); }
                 finally { mouse_event(4,0,0,0,UIntPtr.Zero); } // MOUSEEVENTF_LEFTUP
                 PumpUntil(result,name);
             } finally {
@@ -1395,7 +1396,7 @@ namespace Madobe {
                 };
                 timer.Start();
                 try {
-                    ClickCaptionButton(gear,() => inspected,"open settings with the mouse and inspect the inactive caption");
+                    ClickButton(gear,() => inspected,"open settings with the mouse and inspect the inactive caption");
                     if (failure != null) throw failure;
                     using (var image = new Bitmap(gear.Width,gear.Height)) {
                         gear.DrawToBitmap(image,gear.ClientRectangle);
@@ -1444,6 +1445,17 @@ namespace Madobe {
 
                 CheckSettingsCaption(frame);
                 Check(grid.Focused,"return keyboard focus to the editor after closing settings");
+                EditGuiSettings(frame,(Button)frame.Controls["CaptionSettings"],false,dialog => {
+                    var fields = SettingCheckBox(dialog,"縦スクロールバー").Parent;
+                    var row = fields.Controls.OfType<Button>().Single(b => b.Text == "半角・直接入力のカーソル色");
+                    row.Focus();
+                    var menu = row.ContextMenuStrip;
+                    ClickButton(row,() => menu.Visible,"open the cursor color menu");
+                    ClickButton(row,() => !row.Capture,"release the mouse over the same color row",true);
+                    Check(!menu.Visible,"keep the menu closed after clicking its row outside the dropdown");
+                    ClickButton(row,() => menu.Visible,"reopen the color menu on the next click");
+                    menu.Close();
+                });
                 SendMessage(frame.Handle,0x1a,IntPtr.Zero,IntPtr.Zero); // WM_SETTINGCHANGE
                 frame.Refresh();
                 Check(VisibleTitleHeight(frame,grid) == normalHeight,"redraw the caption after refreshing system fonts");
@@ -1451,19 +1463,19 @@ namespace Madobe {
                 var close = (Button)frame.Controls.Find("CaptionClose",false).Single();
                 Check(SendMessage(frame.Handle,0x84,IntPtr.Zero,ScreenPosition(frame,frame.Width/3,1)).ToInt32() == 12,
                     "keep the top edge resizable above the title");
-                ClickCaptionButton(minimize,() => frame.WindowState == FormWindowState.Minimized,"minimize near the top of the button",true);
+                ClickButton(minimize,() => frame.WindowState == FormWindowState.Minimized,"minimize near the top of the button",true);
                 frame.WindowState = FormWindowState.Normal;
                 frame.Activate();
                 PumpUntil(() => grid.Focused && frame.ActiveControl == grid,"restore keyboard input to the editor after minimizing");
                 Eval(grid.Engine,"vim.api.nvim_set_current_line('unsaved')");
-                ClickCaptionButton(close,() => frame.Text.StartsWith("終了の確認"),"ask before closing with unsaved edits on mouse click");
+                ClickButton(close,() => frame.Text.StartsWith("終了の確認"),"ask before closing with unsaved edits on mouse click");
                 PumpUntil(() => (string)((Dictionary<string,object>)Rpc(grid.Engine,"nvim_get_mode"))["mode"] == "r?",
                     "display the Neovim confirmation prompt");
                 grid.Engine.Input("<Esc>");
                 PumpUntil(() => !frame.IsDisposed && !frame.Text.StartsWith("終了の確認"),"keep the editor open after Escape");
                 Check((string)Eval(grid.Engine,"return vim.api.nvim_get_current_line()") == "unsaved","keep the unsaved edits");
                 Eval(grid.Engine,"vim.bo.modified=false");
-                ClickCaptionButton(close,() => frame.IsDisposed,"close near the top of the button when no changes need saving",true);
+                ClickButton(close,() => frame.IsDisposed,"close near the top of the button when no changes need saving",true);
             }
         }
 
