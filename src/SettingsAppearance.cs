@@ -428,15 +428,17 @@ namespace Madobe {
             }
         }
 
-        sealed class UpdateRow : Button {
+        sealed class ActionRow : Button {
             readonly SettingsDialog owner;
+            readonly string icon;
             string note,action;
 
-            internal UpdateRow(SettingsDialog owner) {
+            internal ActionRow(SettingsDialog owner,string name,string icon,string title,string status,string button) {
                 this.owner = owner;
-                Name = "CheckForUpdates";
-                Text = "Madobe "+UpdateRelease.Current;
-                SetStatus("GitHub で最新版を確認します","更新を確認");
+                this.icon = icon;
+                Name = name;
+                Text = title;
+                SetStatus(status,button);
             }
 
             internal void SetStatus(string status,string button) {
@@ -451,7 +453,7 @@ namespace Madobe {
                 var p = owner.theme;
                 int w = owner.Px(160), h = owner.Px(34);
                 var box = new Rectangle(Width-owner.Px(16)-w,(Height-h)/2,w,h);
-                owner.DrawRow(g,this,"\uE895",note,box.Left);
+                owner.DrawRow(g,this,icon,note,box.Left);
                 Box(g,box,owner.Px(4),p.Control,p.Outline);
                 TextRenderer.DrawText(g,action,Font,box,Enabled ? p.Text : p.Secondary,Center);
                 if (Focused && ShowFocusCues) ControlPaint.DrawFocusRectangle(g,Rectangle.Inflate(box,2,2),p.Text,p.Surface);

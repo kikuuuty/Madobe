@@ -51,8 +51,13 @@ namespace Madobe {
             AddChoice("\uE8CB","縦スクロールバー",edited.VerticalScrollbar,value => edited.VerticalScrollbar = value,true);
             AddColor("\uE737","タイトルバーの背景色","エディターに合わせる","固定色",edited.TitleBackground,grid.BackColor,
                 value => edited.TitleBackground = value);
-            AddHeading("アップデート");
-            var update = new UpdateRow(this);
+            AddHeading("アプリ");
+            var defaults = new ActionRow(this,"DefaultApps","\uE8A5","既定のアプリ",
+                "Madobe で開くファイルの種類を選びます","Windows の設定を開く");
+            defaults.Click += (sender,e) => OpenDefaultApps();
+            AddRow(defaults);
+            var update = new ActionRow(this,"CheckForUpdates","\uE895","Madobe "+UpdateRelease.Current,
+                "GitHub で最新版を確認します","更新を確認");
             update.Click += async (sender,e) => await UpdateAsync(update,updateCancellation.Token);
             AddRow(update);
 
@@ -140,7 +145,29 @@ namespace Madobe {
             }
         }
 
-        async Task UpdateAsync(UpdateRow row,CancellationToken token) {
+        void OpenDefaultApps() {
+            const string page = "ms-settings:defaultapps";
+            try {
+                string registration = Microsoft.Win32.Registry.GetValue(
+                    @"HKEY_LOCAL_MACHINE\Software\RegisteredApplications","Madobe",null) as string;
+                if (!String.IsNullOrEmpty(registration)) {
+                    using (System.Diagnostics.Process.Start(page+"?registeredAppMachine=Madobe")) { }
+                    return;
+                }
+            } catch (System.ComponentModel.Win32Exception) {
+                // Try the general page if the shell rejects the app-specific URI.
+            } catch (UnauthorizedAccessException) {
+            } catch (System.Security.SecurityException) {
+            }
+            try {
+                using (System.Diagnostics.Process.Start(page)) { }
+            } catch (System.ComponentModel.Win32Exception ex) {
+                MessageBox.Show(this,"Windows の「既定のアプリ」を開けませんでした。\n"+ex.Message,
+                    "Madobe",MessageBoxButtons.OK,MessageBoxIcon.Error);
+            }
+        }
+
+        async Task UpdateAsync(ActionRow row,CancellationToken token) {
             row.Enabled = false;
             var save = (Button)AcceptButton;
             UpdateInstaller installer = null;

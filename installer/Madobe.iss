@@ -42,8 +42,14 @@ Root: HKLM; Subkey: "Software\Classes\Madobe.Text"; ValueType: string; ValueData
 Root: HKLM; Subkey: "Software\Classes\Madobe.Text\DefaultIcon"; ValueType: string; ValueData: """{app}\madobe.exe"",0"
 Root: HKLM; Subkey: "Software\Classes\Madobe.Text\shell\open\command"; ValueType: string; ValueData: """{app}\madobe.exe"" ""%1"""
 
-; Only add our ProgID to the shared list. Leave the default handler unchanged.
-#define OpenWith(str Ext) 'Root: HKLM; Subkey: "Software\Classes\.' + Ext + '\OpenWithProgids"; ValueType: string; ValueName: "Madobe.Text"; ValueData: ""; Flags: uninsdeletevalue uninsdeletekeyifempty'
+; Advertise supported types without changing the user's default handler.
+Root: HKLM; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "Madobe"; ValueData: "Software\Madobe\Capabilities"; Flags: uninsdeletevalue
+Root: HKLM; Subkey: "Software\Madobe"; Flags: uninsdeletekeyifempty
+Root: HKLM; Subkey: "Software\Madobe\Capabilities"; ValueType: string; ValueName: "ApplicationName"; ValueData: "Madobe"; Flags: uninsdeletekey
+Root: HKLM; Subkey: "Software\Madobe\Capabilities"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "Neovim GUI for Windows"
+Root: HKLM; Subkey: "Software\Madobe\Capabilities"; ValueType: string; ValueName: "ApplicationIcon"; ValueData: """{app}\madobe.exe"",0"
+#define OpenWith(str Ext) 'Root: HKLM; Subkey: "Software\Classes\.' + Ext + '\OpenWithProgids"; ValueType: string; ValueName: "Madobe.Text"; ValueData: ""; Flags: uninsdeletevalue uninsdeletekeyifempty' + NewLine + \
+  'Root: HKLM; Subkey: "Software\Madobe\Capabilities\FileAssociations"; ValueType: string; ValueName: ".' + Ext + '"; ValueData: "Madobe.Text"'
 #emit OpenWith("txt")
 #emit OpenWith("md")
 #emit OpenWith("markdown")

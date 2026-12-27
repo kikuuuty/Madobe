@@ -1983,6 +1983,9 @@ namespace Madobe {
                 int win = Convert.ToInt32(Eval(n,"return vim.api.nvim_get_current_win()"));
                 EditGuiSettings(frame,gear,false,dialog => {
                     var update = (Button)dialog.Controls.Find("CheckForUpdates",true).Single();
+                    var defaultApps = (Button)dialog.Controls.Find("DefaultApps",true).Single();
+                    Check(defaultApps.Visible && defaultApps.Enabled && defaultApps.AccessibleName.Contains("既定のアプリ") &&
+                        defaultApps.DialogResult == DialogResult.None,"offer Windows default apps from General without closing settings");
                     Check(update.Enabled && update.AccessibleName.Contains("更新を確認") && update.Text.Contains(UpdateRelease.Current.ToString()),
                         "show the running version and update action in settings");
                     SettingCheckBox(dialog,"縦スクロールバー").Checked = true;
