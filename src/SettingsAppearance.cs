@@ -60,7 +60,13 @@ namespace Madobe {
             BackColor = theme.Background;
             ForeColor = theme.Text;
             actions.BackColor = theme.Surface;
-            if (viewport.IsHandleCreated) ApplyScrollBarTheme(viewport);
+            foreach (var input in new[]{windowX,windowY,windowWidth,windowHeight}) {
+                input.BackColor = theme.Control;
+                input.ForeColor = theme.Text;
+                input.Parent.BackColor = theme.Surface;
+            }
+            foreach (Control page in Controls)
+                if (page.AccessibleRole == AccessibleRole.PropertyPage && page.IsHandleCreated) ApplyScrollBarTheme(page);
             if (fontEditor != null) fontEditor.ApplyTheme();
             int dark = theme.Dark ? 1 : 0;
             int caption = SystemInformation.HighContrast ? -1 : ColorTranslator.ToWin32(BackColor);
@@ -113,9 +119,10 @@ namespace Madobe {
         void DrawRow(Graphics g,ButtonBase row,string icon,string note,int right) {
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.Clear(theme.Background);
-            int index = fields.Controls.GetChildIndex(row);
-            bool first = fields.Controls[index-1] is Label;
-            bool last = index == fields.Controls.Count-1 || fields.Controls[index+1] is Label;
+            var rows = row.Parent.Controls;
+            int index = rows.GetChildIndex(row);
+            bool first = index == 0 || rows[index-1] is Label;
+            bool last = index == rows.Count-1 || rows[index+1] is Label;
             // Clip the rounded corners at interior seams so adjacent rows form one card.
             int top = first ? 0 : -Px(10);
             Box(g,new Rectangle(0,top,row.Width,row.Height-top+(last ? 0 : Px(10))),Px(8),
@@ -132,6 +139,36 @@ namespace Madobe {
                 TextFormatFlags.Bottom | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
         }
 
+        sealed class SettingsTab : RadioButton {
+            readonly SettingsDialog owner;
+
+            internal SettingsTab(SettingsDialog owner) {
+                this.owner = owner;
+                Appearance = Appearance.Button;
+                AccessibleRole = AccessibleRole.PageTab;
+                FlatStyle = FlatStyle.Flat;
+                DoubleBuffered = true;
+                Margin = Padding.Empty;
+                Dock = DockStyle.Fill;
+            }
+
+            protected override void OnPaint(PaintEventArgs e) {
+                var g = e.Graphics;
+                var p = owner.theme;
+                g.Clear(Hot(this) ? p.Hover : p.Background);
+                var text = ClientRectangle;
+                text.Height -= owner.Px(4);
+                TextRenderer.DrawText(g,Text,owner.heading,text,Checked ? p.Text : p.Secondary,Center);
+                if (Checked) {
+                    int width = TextRenderer.MeasureText(g,Text,owner.heading,Size.Empty,Center).Width;
+                    int height = owner.Px(3);
+                    using (var brush = new SolidBrush(p.Accent))
+                        g.FillRectangle(brush,(Width-width)/2,Height-height,width,height);
+                }
+                if (Focused && ShowFocusCues) ControlPaint.DrawFocusRectangle(g,Rectangle.Inflate(text,-3,-3),p.Text,p.Background);
+            }
+        }
+
         sealed class SwitchRow : CheckBox {
             readonly SettingsDialog owner;
             readonly string icon,note;
@@ -146,7 +183,12 @@ namespace Madobe {
                 var p = owner.theme;
                 int h = owner.Px(20), w = owner.Px(40);
                 var track = new Rectangle(Width-owner.Px(16)-w,(Height-h)/2,w,h);
-                owner.DrawRow(g,this,icon,note,track.Left);
+                if (icon == null) {
+                    g.Clear(p.Background);
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                    TextRenderer.DrawText(g,Text,Font,new Rectangle(0,0,track.Left-owner.Px(10),Height),p.Text,
+                        TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+                } else owner.DrawRow(g,this,icon,note,track.Left);
                 Box(g,track,(h-1)/2,Checked ? p.Accent : p.Control,Checked ? p.Accent : p.Secondary);
                 int size = owner.Px(Hot(this) ? 14 : 12), inset = (h-size)/2;
                 using (var brush = new SolidBrush(Checked ? p.OnAccent : p.Secondary))

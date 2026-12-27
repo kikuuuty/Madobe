@@ -1,4 +1,5 @@
 using System;
+using System.Drawing;
 using System.IO;
 using System.Runtime.Serialization;
 using System.Runtime.Serialization.Json;
@@ -8,6 +9,10 @@ using System.Threading;
 using System.Xml;
 
 namespace Madobe {
+    internal enum StartupPosition { Last, Center, Fixed }
+    internal enum StartupSize { Last, Default, Fixed }
+    internal enum StartupState { Last, Normal, Maximized }
+
     [DataContract]
     internal sealed class Preferences {
         [DataMember(Name="verticalScrollbar")] internal bool VerticalScrollbar;
@@ -18,6 +23,11 @@ namespace Madobe {
         [DataMember(Name="commandLineIme")] internal bool CommandLineIme;
         [DataMember(Name="halfWidthCursor")] internal string HalfWidthCursor;
         [DataMember(Name="fullWidthCursor")] internal string FullWidthCursor;
+        [DataMember(Name="startupPosition",EmitDefaultValue=false)] internal StartupPosition Position;
+        [DataMember(Name="startupSize",EmitDefaultValue=false)] internal StartupSize SizeMode;
+        [DataMember(Name="startupState",EmitDefaultValue=false)] internal StartupState State;
+        [DataMember(Name="fixedPosition",EmitDefaultValue=false)] internal Point? FixedPosition;
+        [DataMember(Name="fixedSize",EmitDefaultValue=false)] internal Size? FixedSize;
 
         internal Preferences() { SetDefaults(); }
 
@@ -41,6 +51,11 @@ namespace Madobe {
             if (edited.CommandLineIme != baseline.CommandLineIme) CommandLineIme = edited.CommandLineIme;
             if (edited.HalfWidthCursor != baseline.HalfWidthCursor) HalfWidthCursor = edited.HalfWidthCursor;
             if (edited.FullWidthCursor != baseline.FullWidthCursor) FullWidthCursor = edited.FullWidthCursor;
+            if (edited.Position != baseline.Position) Position = edited.Position;
+            if (edited.SizeMode != baseline.SizeMode) SizeMode = edited.SizeMode;
+            if (edited.State != baseline.State) State = edited.State;
+            if (edited.FixedPosition != baseline.FixedPosition) FixedPosition = edited.FixedPosition;
+            if (edited.FixedSize != baseline.FixedSize) FixedSize = edited.FixedSize;
         }
     }
 

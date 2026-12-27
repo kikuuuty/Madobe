@@ -1448,7 +1448,8 @@ namespace Madobe {
                 CheckSettingsCaption(frame);
                 Check(grid.Focused,"return keyboard focus to the editor after closing settings");
                 EditGuiSettings(frame,(Button)frame.Controls["CaptionSettings"],false,dialog => {
-                    var fields = SettingCheckBox(dialog,"縦スクロールバー").Parent;
+                    SelectSettingsTab(dialog,"Input");
+                    var fields = SettingCheckBox(dialog,"コマンドライン").Parent;
                     var row = fields.Controls.OfType<Button>().Single(b => b.Text == "半角・直接入力のカーソル色");
                     row.Focus();
                     var menu = row.ContextMenuStrip;
@@ -1457,6 +1458,7 @@ namespace Madobe {
                     Check(!menu.Visible,"keep the menu closed after clicking its row outside the dropdown");
                     ClickButton(row,() => menu.Visible,"reopen the color menu on the next click");
                     menu.Close();
+                    var fontsPage = SelectSettingsTab(dialog,"Fonts");
                     var font = (Button)dialog.Controls.Find("FontFamily0",true).Single();
                     font.Focus();
                     ClickButton(font,() => font.ContextMenuStrip.Visible,"open the font menu with the mouse");
@@ -1517,7 +1519,7 @@ namespace Madobe {
                         finally { mouse_event(4,0,0,0,UIntPtr.Zero); }
                         PumpUntil(() => !arrows.Capture,"stop repeating on mouse release");
                     } finally { if (Cursor.Position == up) Cursor.Position = original; }
-                    CheckSettingsScrollBar((Panel)fields.Parent);
+                    CheckSettingsScrollBar(fontsPage);
                 });
                 SendMessage(frame.Handle,0x1a,IntPtr.Zero,IntPtr.Zero); // WM_SETTINGCHANGE
                 frame.Refresh();
@@ -1566,8 +1568,20 @@ namespace Madobe {
             Check(ran,"open and interact with Madobe settings");
         }
 
+        static Panel SelectSettingsTab(SettingsDialog dialog,string name) {
+            var before = dialog.Bounds;
+            var tab = (RadioButton)dialog.Controls.Find(name+"Tab",true).Single();
+            tab.PerformClick();
+            var page = (Panel)dialog.Controls[name+"Page"];
+            Check(tab.Checked && page.Visible && dialog.Bounds == before &&
+                dialog.Controls.OfType<Panel>().Count(p => p.Visible && p.AccessibleRole == AccessibleRole.PropertyPage) == 1,
+                "show only the "+name+" page without resizing the dialog");
+            return page;
+        }
+
         static CheckBox SettingCheckBox(SettingsDialog dialog,string label) {
-            var fields = dialog.Controls.OfType<Panel>().SelectMany(panel => panel.Controls.OfType<TableLayoutPanel>()).Single();
+            var fields = dialog.Controls.OfType<Panel>().Single(panel => panel.Visible &&
+                panel.AccessibleRole == AccessibleRole.PropertyPage).Controls.OfType<TableLayoutPanel>().Single();
             return fields.Controls.OfType<CheckBox>().Single(control => control.AccessibleName.StartsWith(label,StringComparison.Ordinal));
         }
 
@@ -1628,6 +1642,9 @@ namespace Madobe {
             foreach (var field in fields) {
                 if (field.FieldType == typeof(bool)) field.SetValue(edited,!(bool)field.GetValue(defaults));
                 else if (field.FieldType == typeof(string)) field.SetValue(edited,"#123456");
+                else if (field.FieldType.IsEnum) field.SetValue(edited,Enum.ToObject(field.FieldType,1));
+                else if (field.FieldType == typeof(Point?)) field.SetValue(edited,new Point(-200,30));
+                else if (field.FieldType == typeof(Size?)) field.SetValue(edited,new Size(800,600));
                 else throw new Exception("Add a test value for "+field.Name);
                 store.SavePreferences(defaults,edited);
                 var saved = store.Load().Preferences;
@@ -1831,6 +1848,7 @@ namespace Madobe {
                 var gear = (Button)frame.Controls["CaptionSettings"];
                 Size original = grid.CellSize;
                 EditGuiSettings(frame,gear,false,dialog => {
+                    SelectSettingsTab(dialog,"Fonts");
                     foreach (string field in new[]{"FontFamily0","FontSize0","AddFont"})
                         SendMessage(dialog.Controls.Find(field,true).Single().Handle,0x20a,new IntPtr(-120<<16),IntPtr.Zero);
                     Check(!dialog.Controls.Find("ResetFonts",true).Single().Enabled &&
@@ -1841,6 +1859,7 @@ namespace Madobe {
                 });
                 Check(store.Load().Preferences.GuiFont == null,"do not pin an unedited Neovim font on save");
                 EditGuiSettings(frame,gear,false,dialog => {
+                    SelectSettingsTab(dialog,"Fonts");
                     var size = (TextBox)dialog.Controls.Find("FontSize0",true).Single();
                     size.Focus();
                     size.Text = "16.5";
@@ -1861,6 +1880,7 @@ namespace Madobe {
                 });
                 Check(grid.CellSize == original && store.Load().Preferences.GuiFont == null,"cancel the font preview");
                 EditGuiSettings(frame,gear,false,dialog => {
+                    SelectSettingsTab(dialog,"Fonts");
                     ((Button)dialog.Controls.Find("RemoveFont1",true).Single()).PerformClick();
                     PickFont(dialog,"FontFamily0","Courier New");
                     PickFont(dialog,"AddFont","Consolas");
@@ -1881,6 +1901,7 @@ namespace Madobe {
                 var gear = (Button)frame.Controls["CaptionSettings"];
                 Check(grid.CellSize == saved && grid.NvimFont == initial,"prefer the saved font over init.lua on startup");
                 EditGuiSettings(frame,gear,false,dialog => {
+                    SelectSettingsTab(dialog,"Fonts");
                     Eval(grid.Engine,"vim.o.guifont='Consolas:h10'");
                     PumpUntil(() => grid.NvimFont == "Consolas:h10","track Neovim changes beneath the override");
                     Check(grid.CellSize == saved,"keep the override across Neovim font changes");
@@ -1894,6 +1915,7 @@ namespace Madobe {
                 });
                 Check(grid.CellSize == saved,"restore the saved font when closing without saving a reset");
                 EditGuiSettings(frame,gear,false,dialog => {
+                    SelectSettingsTab(dialog,"Fonts");
                     ((Button)dialog.Controls.Find("ResetFonts",true).Single()).PerformClick();
                     ((Button)dialog.AcceptButton).PerformClick();
                 });
@@ -1942,6 +1964,7 @@ namespace Madobe {
                         "show the running version and update action in settings");
                     SettingCheckBox(dialog,"縦スクロールバー").Checked = true;
                     PumpUntil(() => BarFor(grid,win) != null && (bool)Eval(n,observer),"preview the scrollbar without restarting");
+                    SelectSettingsTab(dialog,"Input");
                     SettingCheckBox(dialog,"コマンドライン").Checked = false;
                     Check(store.Load().Preferences.CommandLineIme,"wait for Save before committing IME preferences");
                     ((Button)dialog.CancelButton).PerformClick();
@@ -1950,6 +1973,7 @@ namespace Madobe {
                 Check(!store.Load().Preferences.VerticalScrollbar && store.Load().Preferences.CommandLineIme,"leave saved preferences intact on cancel");
                 EditGuiSettings(frame,gear,true,dialog => {
                     SettingCheckBox(dialog,"縦スクロールバー").Checked = true;
+                    SelectSettingsTab(dialog,"Input");
                     SettingCheckBox(dialog,"挿入・置換モード").Checked = true;
                     SettingCheckBox(dialog,"コマンドライン").Checked = false;
                     using (var mutex = store.OpenMutex()) {
@@ -2009,7 +2033,8 @@ namespace Madobe {
                 using (var exited = new ManualResetEventSlim()) {
                     grid.Engine.Stopped += reason => exited.Set();
                     EditGuiSettings(frame,(Button)frame.Controls["CaptionSettings"],false,dialog => {
-                        SettingCheckBox(dialog,"フォントの合字").Checked = false;
+                        var fonts = SelectSettingsTab(dialog,"Fonts");
+                        ((CheckBox)fonts.Controls.Find("Ligatures",true).Single()).Checked = false;
                         using (var mutex = store.OpenMutex()) {
                             mutex.WaitOne();
                             try {
@@ -2776,6 +2801,72 @@ namespace Madobe {
             }
         }
 
+        static void StartupWindowSettings(string dir) {
+            string path = Path.Combine(dir,"window-options.json");
+            var store = new SettingsStore(path);
+            Rectangle expected;
+            using (var frame = new EditorWindow(Array.Empty<string>(),path)) {
+                ShowTestWindow(frame);
+                var gear = (Button)frame.Controls["CaptionSettings"];
+                var area = Screen.FromControl(frame).WorkingArea;
+                frame.Bounds = new Rectangle(area.Left+20,area.Top+30,480,320);
+                var original = frame.Bounds;
+                expected = new Rectangle(area.Left+35,area.Top+45,520,360);
+                EditGuiSettings(frame,gear,false,dialog => {
+                    var page = SelectSettingsTab(dialog,"Window");
+                    Check(!page.Controls.Find("WindowX",true).Single().Visible,"hide coordinates when restoring the previous position");
+                    foreach (string key in new[]{"StartupPosition","StartupSize","StartupState"})
+                        page.Controls.Find(key,true).Single().ContextMenuStrip.Items[2].PerformClick();
+                    var x = page.Controls.Find("WindowX",true).Single();
+                    var width = page.Controls.Find("WindowWidth",true).Single();
+                    Check(x.Visible && width.Visible && x.Text == original.X.ToString() && width.Text == original.Width.ToString(),
+                        "offer current normal bounds for fixed placement");
+                    x.Text = "-123";
+                    ((Button)page.Controls.Find("WindowXCurrent",true).Single()).PerformClick();
+                    Check(x.Text == original.X.ToString(),"copy the current coordinates");
+                    x.Text = expected.X.ToString();
+                    page.Controls.Find("WindowY",true).Single().Text = expected.Y.ToString();
+                    width.Text = expected.Width.ToString();
+                    page.Controls.Find("WindowHeight",true).Single().Text = expected.Height.ToString();
+                    SelectSettingsTab(dialog,"General");
+                    Check(frame.Bounds == original && frame.WindowState == FormWindowState.Normal,
+                        "leave the running editor untouched while editing startup options");
+                    ((Button)dialog.AcceptButton).PerformClick();
+                });
+                var saved = store.Load().Preferences;
+                Check(saved.FixedPosition == expected.Location && saved.FixedSize == expected.Size &&
+                    saved.State == StartupState.Maximized,"save fixed coordinates, size and state from another tab");
+                frame.Close();
+                PumpUntil(() => frame.IsDisposed,"close with different bounds from the fixed settings");
+            }
+            using (var frame = new EditorWindow(Array.Empty<string>(),path)) {
+                ShowTestWindow(frame);
+                Check(frame.WindowState == FormWindowState.Maximized,"force maximized startup after a normal close");
+                frame.WindowState = FormWindowState.Normal;
+                Check(frame.Bounds == expected,"use the specified placement after unmaximizing");
+                EditGuiSettings(frame,(Button)frame.Controls["CaptionSettings"],false,dialog => {
+                    var page = SelectSettingsTab(dialog,"Window");
+                    page.Controls.Find("StartupPosition",true).Single().ContextMenuStrip.Items[1].PerformClick();
+                    ((Button)dialog.CancelButton).PerformClick();
+                });
+                Check(store.Load().Preferences.Position == StartupPosition.Fixed,"discard placement changes on cancel");
+                frame.Close();
+                PumpUntil(() => frame.IsDisposed,"close the fixed placement window");
+            }
+            using (var form = new Form()) {
+                var last = store.Load().Window;
+                var area = Screen.FromControl(form).WorkingArea;
+                var defaults = form.Size;
+                var options = new Preferences { Position=StartupPosition.Center,State=StartupState.Normal };
+                WindowPlacement.RestoreStartup(form,last,options);
+                Check(form.Size == expected.Size && form.Left == area.Left+(area.Width-form.Width)/2 &&
+                    form.Top == area.Top+(area.Height-form.Height)/2,"center the previous size");
+                form.Size = defaults;
+                WindowPlacement.RestoreStartup(form,last,new Preferences { SizeMode=StartupSize.Default });
+                Check(form.Location == expected.Location && form.Size == defaults,"restore position independently of size");
+            }
+        }
+
         static void DropAndPlacement(string dir) {
             string state = Path.Combine(dir,"placement","settings.json");
             Rectangle normal;
@@ -2826,7 +2917,7 @@ namespace Madobe {
             using (var frame = new Form()) {
                 string legacy = Path.Combine(dir,"placement","window-state.txt");
                 File.WriteAllText(legacy,"-30000 -30000 700 450 0");
-                WindowPlacement.ReadLegacy(legacy).Value.Restore(frame);
+                WindowPlacement.RestoreStartup(frame,WindowPlacement.ReadLegacy(legacy),new Preferences());
                 Check(Screen.FromRectangle(frame.Bounds).WorkingArea.Contains(frame.Bounds),"recover a window from a disconnected monitor");
                 File.WriteAllText(legacy,"incomplete");
                 Check(!WindowPlacement.ReadLegacy(legacy).HasValue,"ignore an incomplete placement record");
@@ -2834,12 +2925,18 @@ namespace Madobe {
         }
 
         [STAThread] static int Main(string[] args) {
+            int exitCode = 0;
+            // A modal WinForms error dialog can block the run and still leave a successful exit code.
+            Application.ThreadException += (sender,e) => {
+                Console.Error.WriteLine(e.Exception);
+                exitCode = 1;
+                Application.ExitThread();
+            };
             bool captionOnly = args.Length == 2 && args[1] == "--caption";
             if (captionOnly) {
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
             }
-            int exitCode = 0;
             foreach (string part in new[]{"DATA","CONFIG","STATE","CACHE"})
                 Environment.SetEnvironmentVariable("XDG_"+part+"_HOME",Path.Combine(args[0],part));
             Environment.SetEnvironmentVariable("NVIM_APPNAME","madobe-smoke");
@@ -2853,7 +2950,7 @@ namespace Madobe {
                         }
                         else {
                             SettingsPersistence(args[0]); Updates(args[0]); StartupErrors(args[0]); StartupPresentation(args[0]);
-                            FontSettings(args[0]); ChangeGuiSettings(args[0]); Scrollbars(args[0]);
+                            StartupWindowSettings(args[0]); FontSettings(args[0]); ChangeGuiSettings(args[0]); Scrollbars(args[0]);
                             CachedRowScrolling(); JapaneseRowPixels(); InputDamage(false); InputDamage(true);
                             PresentationDamage(); ProgrammingLigatures(args[0]);
                             AttachToServer(args[0]); FontFamilyNames(); Candidates(); Editor(args[0]); IconFallback(args[0]);

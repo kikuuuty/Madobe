@@ -157,7 +157,8 @@ namespace Madobe {
             // Other windows may have saved since this one opened. Only preview the
             // appearance until Save succeeds, so Cancel also preserves IME history.
             var baseline = settingsStore.Load().Preferences;
-            using (var dialog = new SettingsDialog(baseline,grid,
+            var bounds = (placementBeforeFullscreen ?? WindowPlacement.Capture(this,lastMaximized)).Bounds;
+            using (var dialog = new SettingsDialog(baseline,grid,bounds,
                 edited => settingsStore.SavePreferences(baseline,edited))) {
                 settingsDialog = dialog;
                 dialog.Preview += PreviewAppearance;
@@ -273,7 +274,7 @@ namespace Madobe {
             var placement = startupPlacement;
             if (!placement.HasValue || !placement.Value.IsValid)
                 placement = WindowPlacement.ReadLegacy(legacyPlacementFile) ?? WindowPlacement.ReadLegacy(previousPlacementFile);
-            if (placement.HasValue) placement.Value.Restore(this);
+            WindowPlacement.RestoreStartup(this,placement,currentPreferences);
         }
 
         delegate bool CommandKeyHandler(ref Message msg,Keys keyData);

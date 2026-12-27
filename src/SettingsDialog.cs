@@ -7,10 +7,11 @@ using System.Windows.Forms;
 
 namespace Madobe {
     internal sealed partial class SettingsDialog : Form {
+        const int DialogWidth = 540, DialogHeight = 452;
         readonly Preferences edited;
         readonly Func<Preferences,Preferences> savePreferences;
-        readonly TableLayoutPanel fields = new TableLayoutPanel();
-        readonly Panel viewport = new Panel();
+        readonly TableLayoutPanel tabs = new TableLayoutPanel();
+        TableLayoutPanel fields;
         readonly TableLayoutPanel actions = new TableLayoutPanel();
         readonly Font body = new Font("Yu Gothic UI",10.5f);
         readonly Font heading = new Font("Yu Gothic UI Semibold",11.25f);
@@ -24,7 +25,7 @@ namespace Madobe {
         readonly CancellationTokenSource updateCancellation = new CancellationTokenSource();
         UpdateRelease available;
 
-        internal SettingsDialog(Preferences preferences,EditorGrid grid,Func<Preferences,Preferences> savePreferences) {
+        internal SettingsDialog(Preferences preferences,EditorGrid grid,Rectangle bounds,Func<Preferences,Preferences> savePreferences) {
             this.savePreferences = savePreferences;
             edited = preferences.Copy();
             Text = "Madobe の設定";
@@ -38,35 +39,42 @@ namespace Madobe {
             AutoScaleMode = AutoScaleMode.Dpi;
             Font = body;
             ImeMode = ImeMode.Disable;
-            ClientSize = new Size(540,540);
-
-            fields.AutoSize = true;
-            fields.AutoSizeMode = AutoSizeMode.GrowAndShrink;
-            fields.Dock = DockStyle.Top;
-            fields.Padding = new Padding(22,0,22,20);
-            fields.ColumnCount = 1;
-            fields.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+            ClientSize = new Size(DialogWidth,DialogHeight);
+            tabs.Dock = DockStyle.Top;
+            tabs.Height = 48;
+            tabs.Padding = new Padding(16,4,16,0);
+            tabs.AccessibleRole = AccessibleRole.PageTabList;
+            tabs.TabIndex = 0;
+            actions.TabIndex = 2;
+            AddTab("General","一般");
             AddHeading("表示");
             AddChoice("\uE8CB","縦スクロールバー",edited.VerticalScrollbar,value => edited.VerticalScrollbar = value,true);
-            AddChoice("\uE8D2","フォントの合字",edited.Ligatures,value => edited.Ligatures = value,true);
             AddColor("\uE737","タイトルバーの背景色","エディターに合わせる","固定色",edited.TitleBackground,grid.BackColor,
                 value => edited.TitleBackground = value);
-            AddHeading("フォント（上から順に使用）");
-            fontEditor = new FontEditor(this,grid);
-            fields.Controls.Add(fontEditor);
-            AddHeading("日本語入力");
-            AddChoice("\uE81C","前回の IME 状態を復元",edited.RestoreInsertIme,
-                value => edited.RestoreInsertIme = value,false,"挿入・置換モードに戻ったとき");
-            AddChoice("\uE756","コマンドラインと検索で IME を許可",edited.CommandLineIme,
-                value => edited.CommandLineIme = value,false);
-            AddColor("\uE943","半角・直接入力のカーソル色","Neovim の設定色","指定色",edited.HalfWidthCursor,
-                grid.DefaultForeground,value => edited.HalfWidthCursor = value);
-            AddColor("\uE8AC","全角入力のカーソル色","既定のオレンジ","指定色",edited.FullWidthCursor,
-                EditorGrid.DefaultFullWidthCursor,value => edited.FullWidthCursor = value);
             AddHeading("アップデート");
             var update = new UpdateRow(this);
             update.Click += async (sender,e) => await UpdateAsync(update,updateCancellation.Token);
             AddRow(update);
+
+            AddTab("Window","ウィンドウ");
+            AddWindowOptions(bounds);
+
+            AddTab("Fonts","フォント");
+            AddFontHeading();
+            fontEditor = new FontEditor(this,grid);
+            fields.Controls.Add(fontEditor);
+
+            AddTab("Input","日本語入力");
+            AddHeading("IME");
+            AddChoice("\uE81C","前回の IME 状態を復元",edited.RestoreInsertIme,
+                value => edited.RestoreInsertIme = value,false,"挿入・置換モードに戻ったとき");
+            AddChoice("\uE756","コマンドラインと検索で IME を許可",edited.CommandLineIme,
+                value => edited.CommandLineIme = value,false);
+            AddHeading("カーソル色");
+            AddColor("\uE943","半角・直接入力のカーソル色","Neovim の設定色","指定色",edited.HalfWidthCursor,
+                grid.DefaultForeground,value => edited.HalfWidthCursor = value);
+            AddColor("\uE8AC","全角入力のカーソル色","既定のオレンジ","指定色",edited.FullWidthCursor,
+                EditorGrid.DefaultFullWidthCursor,value => edited.FullWidthCursor = value);
 
             var save = new ActionButton(this,true) { Name="SaveSettings",Text="保存" };
             var cancel = new ActionButton(this,false) { Name="CancelSettings",Text="キャンセル",DialogResult=DialogResult.Cancel };
@@ -84,13 +92,41 @@ namespace Madobe {
             };
             actions.Controls.Add(cancel);
             actions.Controls.Add(save);
-            viewport.Dock = DockStyle.Fill;
-            viewport.HandleCreated += (sender,e) => ApplyScrollBarTheme(viewport);
-            viewport.AutoScroll = true;
-            viewport.Controls.Add(fields);
-            Controls.Add(viewport);
+            Controls.Add(tabs);
             Controls.Add(actions);
             ResumeLayout(true);
+        }
+
+        void AddTab(string name,string title) {
+            var page = new Panel { Name=name+"Page",AccessibleName=title,AccessibleRole=AccessibleRole.PropertyPage,
+                Dock=DockStyle.Fill,AutoScroll=true,TabIndex=1,Visible=false };
+            page.HandleCreated += (sender,e) => ApplyScrollBarTheme(page);
+            fields = new TableLayoutPanel { AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink,
+                Dock=DockStyle.Top,Padding=new Padding(22,0,22,16),ColumnCount=1 };
+            fields.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+            page.Controls.Add(fields);
+            Controls.Add(page);
+            var tab = new SettingsTab(this) { Name=name+"Tab",Text=title,TabIndex=tabs.ColumnCount };
+            tabs.ColumnCount++;
+            tabs.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,1));
+            tabs.Controls.Add(tab);
+            tab.CheckedChanged += (sender,e) => page.Visible = tab.Checked;
+            tab.Checked = tab.TabIndex == 0;
+        }
+
+        protected override bool ProcessCmdKey(ref Message msg,Keys keyData) {
+            if (keyData == (Keys.Control | Keys.Tab) || keyData == (Keys.Control | Keys.Shift | Keys.Tab)) {
+                int step = (keyData & Keys.Shift) == 0 ? 1 : -1;
+                int count = tabs.Controls.Count;
+                foreach (SettingsTab tab in tabs.Controls) {
+                    if (!tab.Checked) continue;
+                    var next = (SettingsTab)tabs.Controls[(tab.TabIndex+step+count)%count];
+                    next.Focus();
+                    next.Checked = true;
+                    return true;
+                }
+            }
+            return base.ProcessCmdKey(ref msg,keyData);
         }
 
         protected override void Dispose(bool disposing) {
@@ -144,6 +180,7 @@ namespace Madobe {
 
         async Task SaveAsync(UpdateInstaller installer=null) {
             var snapshot = edited.Copy();
+            if (!ReadWindowOptions(snapshot)) return;
             Enabled = false;
             try {
                 SavedPreferences = await Task.Run(() => savePreferences(snapshot));
@@ -169,19 +206,13 @@ namespace Madobe {
             base.OnLoad(e);
             var area = Screen.FromControl(Owner).WorkingArea;
             var margin = SizeFromClientSize(new Size(0,0));
-            viewport.AutoScroll = false;
-            ClientSize = new Size(Math.Min(540 * DeviceDpi / 96,Math.Max(1,area.Width-margin.Width)),ClientSize.Height);
-            PerformLayout();
-            viewport.PerformLayout();
-            int height = fields.GetPreferredSize(new Size(viewport.ClientSize.Width,0)).Height + actions.Height;
             int availableHeight = Math.Max(1,area.Height-margin.Height);
             int inset = Px(18);
             int belowCaption = Owner.PointToScreen(new Point(0,Owner.Padding.Top)).Y+inset;
             int belowHeight = area.Bottom-belowCaption-margin.Height;
-            if (belowHeight >= Px(480)) availableHeight = Math.Min(availableHeight,belowHeight);
-            // Adding fallback fonts can grow the form content after it opens.
-            viewport.AutoScroll = true;
-            ClientSize = new Size(ClientSize.Width,Math.Min(height,availableHeight));
+            if (belowHeight >= Px(DialogHeight)) availableHeight = Math.Min(availableHeight,belowHeight);
+            ClientSize = new Size(Math.Min(Px(DialogWidth),Math.Max(1,area.Width-margin.Width)),
+                Math.Min(Px(DialogHeight),availableHeight));
             int left = Owner.Right-Width-inset;
             if (Width+inset > Owner.Width) left = Owner.Left+(Owner.Width-Width)/2;
             int top = Owner.Top+(Owner.Height-Height)/2;
@@ -202,14 +233,34 @@ namespace Madobe {
             fields.Controls.Add(row);
         }
 
+        void AddFontHeading() {
+            var header = new TableLayoutPanel { ColumnCount=2,Height=50,Margin=Padding.Empty,
+                Anchor=AnchorStyles.Left | AnchorStyles.Right };
+            header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+            header.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,184));
+            header.Controls.Add(new Label { Text="フォント（上から順に使用）",Font=heading,
+                AutoSize=true,Anchor=AnchorStyles.Left,Margin=Padding.Empty });
+            var toggle = Choice(null,"フォントの合字",edited.Ligatures,value => edited.Ligatures = value,true);
+            toggle.Name = "Ligatures";
+            toggle.FlatStyle = FlatStyle.Flat;
+            toggle.Dock = DockStyle.Fill;
+            toggle.Margin = Padding.Empty;
+            header.Controls.Add(toggle);
+            fields.Controls.Add(header);
+        }
+
         void AddChoice(string icon,string label,bool value,Action<bool> change,bool preview,string note=null) {
+            AddRow(Choice(icon,label,value,change,preview,note));
+        }
+
+        SwitchRow Choice(string icon,string label,bool value,Action<bool> change,bool preview,string note=null) {
             var check = new SwitchRow(this,icon,note) { Text=label,Checked=value,
                 AccessibleName=note == null ? label : note+"に IME 状態を復元" };
             check.CheckedChanged += (sender,e) => {
                 change(check.Checked);
                 if (preview && Preview != null) Preview(edited);
             };
-            AddRow(check);
+            return check;
         }
 
         void AddColor(string icon,string label,string automatic,string custom,string value,Color fallback,Action<string> change) {

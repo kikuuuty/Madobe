@@ -14,6 +14,8 @@ namespace Madobe {
         [DataMember(Name="height")] int height;
         [DataMember(Name="maximized")] bool maximized;
 
+        internal Rectangle Bounds { get { return new Rectangle(x,y,width,height); } }
+
         internal bool IsValid { get {
             return width > 0 && height > 0 && (long)x+width <= Int32.MaxValue && (long)y+height <= Int32.MaxValue;
         } }
@@ -43,16 +45,34 @@ namespace Madobe {
             if (maximized) window.WindowState = FormWindowState.Maximized;
         }
 
-        public void Restore(Form window) {
-            if (!IsValid) return;
+        internal static void RestoreStartup(Form window,WindowPlacement? previous,Preferences options) {
+            bool hasPrevious = previous.HasValue && previous.Value.IsValid;
+            if (!hasPrevious && options.Position == StartupPosition.Last && options.SizeMode == StartupSize.Last &&
+                options.State == StartupState.Last) return;
+            var last = previous.GetValueOrDefault();
+            var size = window.Size;
+            if (options.SizeMode == StartupSize.Fixed && options.FixedSize.HasValue)
+                size = options.FixedSize.Value;
+            else if (options.SizeMode == StartupSize.Last && hasPrevious)
+                size = new Size(last.width,last.height);
+
+            Point? location = null;
+            if (options.Position == StartupPosition.Fixed) location = options.FixedPosition;
+            else if (options.Position == StartupPosition.Last && hasPrevious) location = new Point(last.x,last.y);
+            bool maximize = options.State == StartupState.Maximized ||
+                (options.State == StartupState.Last && hasPrevious && last.maximized);
+
             // Use the nearest remaining monitor if the old monitor was disconnected.
-            var area = Screen.FromRectangle(new Rectangle(x,y,width,height)).WorkingArea;
-            int w = Math.Min(area.Width,Math.Max(window.MinimumSize.Width,width));
-            int h = Math.Min(area.Height,Math.Max(window.MinimumSize.Height,height));
-            int left = Math.Max(area.Left,Math.Min(area.Right-w,x));
-            int top = Math.Max(area.Top,Math.Min(area.Bottom-h,y));
+            var target = new WindowPlacement(new Rectangle(location.GetValueOrDefault(),size),maximize);
+            var area = location.HasValue && target.IsValid
+                ? Screen.FromRectangle(target.Bounds).WorkingArea
+                : Screen.FromControl(window).WorkingArea;
+            int w = Math.Min(area.Width,Math.Max(window.MinimumSize.Width,size.Width));
+            int h = Math.Min(area.Height,Math.Max(window.MinimumSize.Height,size.Height));
+            int left = location.HasValue ? Math.Max(area.Left,Math.Min(area.Right-w,location.Value.X)) : area.Left+(area.Width-w)/2;
+            int top = location.HasValue ? Math.Max(area.Top,Math.Min(area.Bottom-h,location.Value.Y)) : area.Top+(area.Height-h)/2;
             window.StartPosition = FormStartPosition.Manual;
-            new WindowPlacement(new Rectangle(left,top,w,h),maximized).Apply(window);
+            new WindowPlacement(new Rectangle(left,top,w,h),maximize).Apply(window);
         }
 
         internal static WindowPlacement? ReadLegacy(string path) {
