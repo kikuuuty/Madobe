@@ -20,7 +20,7 @@ namespace Madobe {
         readonly string serverAddress;
         readonly SettingsStore settingsStore;
         readonly string legacyPlacementFile, previousPlacementFile;
-        readonly WindowPlacement? startupPlacement;
+        WindowPlacement? startupPlacement;
         Preferences currentPreferences;
         SettingsDialog settingsDialog;
         internal UpdateInstaller PendingUpdate { get; private set; }
@@ -158,7 +158,7 @@ namespace Madobe {
             // appearance until Save succeeds, so Cancel also preserves IME history.
             var baseline = settingsStore.Load().Preferences;
             var bounds = (placementBeforeFullscreen ?? WindowPlacement.Capture(this,lastMaximized)).Bounds;
-            using (var dialog = new SettingsDialog(baseline,grid,bounds,
+            using (var dialog = new SettingsDialog(baseline,grid,bounds,NormalFrameSize(),
                 edited => settingsStore.SavePreferences(baseline,edited))) {
                 settingsDialog = dialog;
                 dialog.Preview += PreviewAppearance;
@@ -219,6 +219,9 @@ namespace Madobe {
                     return;
                 }
                 await grid.FirstFrame;
+                if (waitingForFrame && !stopped && WindowState != FormWindowState.Minimized &&
+                    (currentPreferences.Width.Unit == SizeUnit.Cells || currentPreferences.Height.Unit == SizeUnit.Cells))
+                    WindowPlacement.RestoreStartup(this,startupPlacement,currentPreferences,grid.CellSize,NormalFrameSize());
                 // Font options can change the cell size in the same batch as the first text.
                 // Wait for the resize RPC, not a particular grid size: another UI may constrain it.
                 while (waitingForFrame && !stopped && WindowState != FormWindowState.Minimized) {
@@ -271,10 +274,9 @@ namespace Madobe {
             RuntimeHelpers.PrepareDelegate(new Action<string>(CloseEditor));
             RuntimeHelpers.PrepareDelegate(new CommandKeyHandler(ProcessCmdKey));
             Shown += (o,args) => Start(client);
-            var placement = startupPlacement;
-            if (!placement.HasValue || !placement.Value.IsValid)
-                placement = WindowPlacement.ReadLegacy(legacyPlacementFile) ?? WindowPlacement.ReadLegacy(previousPlacementFile);
-            WindowPlacement.RestoreStartup(this,placement,currentPreferences);
+            if (!startupPlacement.HasValue || !startupPlacement.Value.IsValid)
+                startupPlacement = WindowPlacement.ReadLegacy(legacyPlacementFile) ?? WindowPlacement.ReadLegacy(previousPlacementFile);
+            WindowPlacement.RestoreStartup(this,startupPlacement,currentPreferences,grid.CellSize,NormalFrameSize());
         }
 
         delegate bool CommandKeyHandler(ref Message msg,Keys keyData);

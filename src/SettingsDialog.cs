@@ -25,7 +25,7 @@ namespace Madobe {
         readonly CancellationTokenSource updateCancellation = new CancellationTokenSource();
         UpdateRelease available;
 
-        internal SettingsDialog(Preferences preferences,EditorGrid grid,Rectangle bounds,Func<Preferences,Preferences> savePreferences) {
+        internal SettingsDialog(Preferences preferences,EditorGrid grid,Rectangle bounds,Size frame,Func<Preferences,Preferences> savePreferences) {
             this.savePreferences = savePreferences;
             edited = preferences.Copy();
             Text = "Madobe の設定";
@@ -57,7 +57,7 @@ namespace Madobe {
             AddRow(update);
 
             AddTab("Window","ウィンドウ");
-            AddWindowOptions(bounds);
+            AddWindowOptions(bounds,grid,frame);
 
             AddTab("Fonts","フォント");
             AddFontHeading();
@@ -225,11 +225,11 @@ namespace Madobe {
             fields.Controls.Add(new Label { Text=text,Font=heading,AutoSize=true,Margin=new Padding(0,15,0,8) });
         }
 
-        void AddRow(ButtonBase row) {
+        void AddRow(ButtonBase row,int height=55) {
             row.FlatStyle = FlatStyle.Flat;
             row.Margin = Padding.Empty;
             row.Anchor = AnchorStyles.Left | AnchorStyles.Right;
-            row.Height = 55;
+            row.Height = height;
             fields.Controls.Add(row);
         }
 

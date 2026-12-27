@@ -45,16 +45,28 @@ namespace Madobe {
             if (maximized) window.WindowState = FormWindowState.Maximized;
         }
 
-        internal static void RestoreStartup(Form window,WindowPlacement? previous,Preferences options) {
+        // Anchor within the space left after fitting the normal window to the work area.
+        // Positive offsets from the right and bottom edges point inward.
+        static int AnchorDistance(int space,int alignment,int offset) {
+            long distance = alignment == 2 ? space-(long)offset : (alignment == 1 ? space/2 : 0)+(long)offset;
+            return (int)Math.Max(0,Math.Min(space,distance));
+        }
+
+        internal static Point AnchoredLocation(Rectangle area,Size size,WindowAnchor anchor,Point offset) {
+            int index = (int)anchor;
+            return new Point(area.Left+AnchorDistance(area.Width-size.Width,index%3,offset.X),
+                area.Top+AnchorDistance(area.Height-size.Height,index/3,offset.Y));
+        }
+
+        internal static void RestoreStartup(Form window,WindowPlacement? previous,Preferences options,
+            Size cell=default(Size),Size frame=default(Size)) {
             bool hasPrevious = previous.HasValue && previous.Value.IsValid;
-            if (!hasPrevious && options.Position == StartupPosition.Last && options.SizeMode == StartupSize.Last &&
-                options.State == StartupState.Last) return;
+            if (!hasPrevious && options.Position == StartupPosition.Last && options.Width.Unit == SizeUnit.Last &&
+                options.Height.Unit == SizeUnit.Last && options.State == StartupState.Last) return;
             var last = previous.GetValueOrDefault();
-            var size = window.Size;
-            if (options.SizeMode == StartupSize.Fixed && options.FixedSize.HasValue)
-                size = options.FixedSize.Value;
-            else if (options.SizeMode == StartupSize.Last && hasPrevious)
-                size = new Size(last.width,last.height);
+            // The first frame may refine a cell-based dimension after the window was maximized.
+            var size = hasPrevious ? last.Bounds.Size :
+                window.WindowState == FormWindowState.Normal ? window.Size : window.RestoreBounds.Size;
 
             Point? location = null;
             if (options.Position == StartupPosition.Fixed) location = options.FixedPosition;
@@ -63,16 +75,22 @@ namespace Madobe {
                 (options.State == StartupState.Last && hasPrevious && last.maximized);
 
             // Use the nearest remaining monitor if the old monitor was disconnected.
-            var target = new WindowPlacement(new Rectangle(location.GetValueOrDefault(),size),maximize);
-            var area = location.HasValue && target.IsValid
-                ? Screen.FromRectangle(target.Bounds).WorkingArea
-                : Screen.FromControl(window).WorkingArea;
-            int w = Math.Min(area.Width,Math.Max(window.MinimumSize.Width,size.Width));
-            int h = Math.Min(area.Height,Math.Max(window.MinimumSize.Height,size.Height));
-            int left = location.HasValue ? Math.Max(area.Left,Math.Min(area.Right-w,location.Value.X)) : area.Left+(area.Width-w)/2;
-            int top = location.HasValue ? Math.Max(area.Top,Math.Min(area.Bottom-h,location.Value.Y)) : area.Top+(area.Height-h)/2;
+            var area = options.Position == StartupPosition.Last && hasPrevious ? Screen.FromRectangle(last.Bounds).WorkingArea :
+                location.HasValue ? Screen.FromPoint(location.Value).WorkingArea : Screen.FromControl(window).WorkingArea;
+            int width = options.Width.Resolve(size.Width,area.Width,cell.Width,frame.Width);
+            int height = options.Height.Resolve(size.Height,area.Height,cell.Height,frame.Height);
+            int w = Math.Min(area.Width,Math.Max(window.MinimumSize.Width,width));
+            int h = Math.Min(area.Height,Math.Max(window.MinimumSize.Height,height));
+            var fitted = new Size(w,h);
+            Point origin;
+            if (location.HasValue)
+                origin = new Point(Math.Max(area.Left,Math.Min(area.Right-w,location.Value.X)),
+                    Math.Max(area.Top,Math.Min(area.Bottom-h,location.Value.Y)));
+            else if (options.Position == StartupPosition.Anchor)
+                origin = AnchoredLocation(area,fitted,options.Anchor,options.AnchorOffset);
+            else origin = AnchoredLocation(area,fitted,WindowAnchor.Center,Point.Empty);
             window.StartPosition = FormStartPosition.Manual;
-            new WindowPlacement(new Rectangle(left,top,w,h),maximize).Apply(window);
+            new WindowPlacement(new Rectangle(origin,fitted),maximize).Apply(window);
         }
 
         internal static WindowPlacement? ReadLegacy(string path) {

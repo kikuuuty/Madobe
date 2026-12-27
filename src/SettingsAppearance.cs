@@ -60,7 +60,7 @@ namespace Madobe {
             BackColor = theme.Background;
             ForeColor = theme.Text;
             actions.BackColor = theme.Surface;
-            foreach (var input in new[]{windowX,windowY,windowWidth,windowHeight}) {
+            foreach (var input in new[]{windowX,windowY,windowWidth,windowHeight,offsetX,offsetY}) {
                 input.BackColor = theme.Control;
                 input.ForeColor = theme.Text;
                 input.Parent.BackColor = theme.Surface;
@@ -166,6 +166,48 @@ namespace Madobe {
                         g.FillRectangle(brush,(Width-width)/2,Height-height,width,height);
                 }
                 if (Focused && ShowFocusCues) ControlPaint.DrawFocusRectangle(g,Rectangle.Inflate(text,-3,-3),p.Text,p.Background);
+            }
+        }
+
+        sealed class AnchorButton : RadioButton {
+            readonly SettingsDialog owner;
+
+            internal AnchorButton(SettingsDialog owner) {
+                this.owner = owner;
+                Appearance = Appearance.Button;
+                FlatStyle = FlatStyle.Flat;
+                DoubleBuffered = true;
+                Dock = DockStyle.Fill;
+                Margin = new Padding(2);
+            }
+
+            protected override bool ProcessDialogKey(Keys keyData) {
+                int x = TabIndex%3, y = TabIndex/3;
+                switch (keyData) {
+                    case Keys.Left: x--; break;
+                    case Keys.Right: x++; break;
+                    case Keys.Up: y--; break;
+                    case Keys.Down: y++; break;
+                    default: return base.ProcessDialogKey(keyData);
+                }
+                if (x >= 0 && x < 3 && y >= 0 && y < 3) {
+                    var next = (AnchorButton)((TableLayoutPanel)Parent).GetControlFromPosition(x,y);
+                    next.Focus();
+                    next.Checked = true;
+                }
+                return true;
+            }
+
+            protected override void OnPaint(PaintEventArgs e) {
+                var g = e.Graphics;
+                var p = owner.theme;
+                g.Clear(p.Surface);
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                var ink = Checked ? p.OnAccent : p.Text;
+                var fill = Checked ? p.Accent : Hot(this) ? p.Hover : p.Control;
+                Box(g,ClientRectangle,owner.Px(4),fill,Checked ? p.Accent : p.Outline);
+                TextRenderer.DrawText(g,Text,owner.heading,ClientRectangle,ink,Center);
+                if (Focused && ShowFocusCues) ControlPaint.DrawFocusRectangle(g,Rectangle.Inflate(ClientRectangle,-3,-3),ink,fill);
             }
         }
 

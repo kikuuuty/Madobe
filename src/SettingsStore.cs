@@ -9,9 +9,32 @@ using System.Threading;
 using System.Xml;
 
 namespace Madobe {
-    internal enum StartupPosition { Last, Center, Fixed }
-    internal enum StartupSize { Last, Default, Fixed }
+    internal enum StartupPosition { Last, Anchor, Fixed }
+    internal enum WindowAnchor {
+        TopLeft, TopCenter, TopRight,
+        MiddleLeft, Center, MiddleRight,
+        BottomLeft, BottomCenter, BottomRight
+    }
     internal enum StartupState { Last, Normal, Maximized }
+    internal enum SizeUnit { Last, Pixels, Cells, Percent }
+
+    [DataContract]
+    internal struct WindowDimension {
+        [DataMember(Name="unit")] internal SizeUnit Unit;
+        [DataMember(Name="value")] internal int Value;
+
+        internal WindowDimension(SizeUnit unit,int value) { Unit = unit; Value = value; }
+
+        internal int Resolve(int previous,int available,int cell,int frame) {
+            if (Value <= 0) return previous;
+            switch (Unit) {
+                case SizeUnit.Pixels: return Value;
+                case SizeUnit.Cells: return (int)Math.Min(available,(long)Value*cell+frame);
+                case SizeUnit.Percent: return (int)(((long)available*Math.Min(Value,100)+50)/100);
+                default: return previous;
+            }
+        }
+    }
 
     [DataContract]
     internal sealed class Preferences {
@@ -24,10 +47,12 @@ namespace Madobe {
         [DataMember(Name="halfWidthCursor")] internal string HalfWidthCursor;
         [DataMember(Name="fullWidthCursor")] internal string FullWidthCursor;
         [DataMember(Name="startupPosition",EmitDefaultValue=false)] internal StartupPosition Position;
-        [DataMember(Name="startupSize",EmitDefaultValue=false)] internal StartupSize SizeMode;
+        [DataMember(Name="windowAnchor")] internal WindowAnchor Anchor;
+        [DataMember(Name="anchorOffset",EmitDefaultValue=false)] internal Point AnchorOffset;
         [DataMember(Name="startupState",EmitDefaultValue=false)] internal StartupState State;
         [DataMember(Name="fixedPosition",EmitDefaultValue=false)] internal Point? FixedPosition;
-        [DataMember(Name="fixedSize",EmitDefaultValue=false)] internal Size? FixedSize;
+        [DataMember(Name="startupWidth",EmitDefaultValue=false)] internal WindowDimension Width;
+        [DataMember(Name="startupHeight",EmitDefaultValue=false)] internal WindowDimension Height;
 
         internal Preferences() { SetDefaults(); }
 
@@ -38,6 +63,7 @@ namespace Madobe {
         void SetDefaults() {
             Ligatures = true;
             CommandLineIme = true;
+            Anchor = WindowAnchor.Center;
         }
 
         internal Preferences Copy() { return (Preferences)MemberwiseClone(); }
@@ -52,10 +78,12 @@ namespace Madobe {
             if (edited.HalfWidthCursor != baseline.HalfWidthCursor) HalfWidthCursor = edited.HalfWidthCursor;
             if (edited.FullWidthCursor != baseline.FullWidthCursor) FullWidthCursor = edited.FullWidthCursor;
             if (edited.Position != baseline.Position) Position = edited.Position;
-            if (edited.SizeMode != baseline.SizeMode) SizeMode = edited.SizeMode;
+            if (edited.Anchor != baseline.Anchor) Anchor = edited.Anchor;
+            if (edited.AnchorOffset != baseline.AnchorOffset) AnchorOffset = edited.AnchorOffset;
             if (edited.State != baseline.State) State = edited.State;
             if (edited.FixedPosition != baseline.FixedPosition) FixedPosition = edited.FixedPosition;
-            if (edited.FixedSize != baseline.FixedSize) FixedSize = edited.FixedSize;
+            if (!edited.Width.Equals(baseline.Width)) Width = edited.Width;
+            if (!edited.Height.Equals(baseline.Height)) Height = edited.Height;
         }
     }
 

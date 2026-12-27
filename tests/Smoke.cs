@@ -1448,6 +1448,29 @@ namespace Madobe {
                 CheckSettingsCaption(frame);
                 Check(grid.Focused,"return keyboard focus to the editor after closing settings");
                 EditGuiSettings(frame,(Button)frame.Controls["CaptionSettings"],false,dialog => {
+                    var windowPage = SelectSettingsTab(dialog,"Window");
+                    foreach (string field in new[]{"WindowX","WindowWidth","WindowHeight"}) {
+                        string option = field == "WindowX" ? "StartupPosition" : field+"Unit";
+                        var items = windowPage.Controls.Find(option,true).Single().ContextMenuStrip.Items;
+                        items[field == "WindowHeight" ? 3 : 2].PerformClick();
+                        var pair = windowPage.Controls.Find(field,true).Single().Parent;
+                        Check(pair.Visible && pair.Controls.Cast<Control>().All(c => pair.ClientRectangle.Contains(c.Bounds)),
+                            "fit all "+option+" inputs and the current-value button inside their row at "+dpi+" DPI");
+                    }
+                    windowPage.Controls.Find("StartupPosition",true).Single().ContextMenuStrip.Items[1].PerformClick();
+                    var anchors = windowPage.Controls.Find("AnchorPicker",true).Single();
+                    Check(anchors.Visible && anchors.Controls.OfType<RadioButton>().Count() == 9 &&
+                        anchors.Controls.Cast<Control>().All(c => anchors.ClientRectangle.Contains(c.Bounds)) &&
+                        !windowPage.Controls.Find("WindowX",true).Single().Visible,
+                        "fit all nine anchors and offsets in place of the coordinates at "+dpi+" DPI");
+                    var center = (RadioButton)anchors.Controls["AnchorCenter"];
+                    Check(center.Checked,"select the center anchor by default");
+                    center.Focus();
+                    foreach (var key in new[]{Keys.Right,Keys.Down}) {
+                        var arrow = Message.Create(dialog.ActiveControl.Handle,0x100,(IntPtr)key,IntPtr.Zero);
+                        dialog.ActiveControl.PreProcessMessage(ref arrow);
+                    }
+                    Check(((RadioButton)anchors.Controls["AnchorBottomRight"]).Checked,"navigate the anchor grid with arrow keys");
                     SelectSettingsTab(dialog,"Input");
                     var fields = SettingCheckBox(dialog,"コマンドライン").Parent;
                     var row = fields.Controls.OfType<Button>().Single(b => b.Text == "半角・直接入力のカーソル色");
@@ -1643,8 +1666,8 @@ namespace Madobe {
                 if (field.FieldType == typeof(bool)) field.SetValue(edited,!(bool)field.GetValue(defaults));
                 else if (field.FieldType == typeof(string)) field.SetValue(edited,"#123456");
                 else if (field.FieldType.IsEnum) field.SetValue(edited,Enum.ToObject(field.FieldType,1));
-                else if (field.FieldType == typeof(Point?)) field.SetValue(edited,new Point(-200,30));
-                else if (field.FieldType == typeof(Size?)) field.SetValue(edited,new Size(800,600));
+                else if (field.FieldType == typeof(Point?) || field.FieldType == typeof(Point)) field.SetValue(edited,new Point(-200,30));
+                else if (field.FieldType == typeof(WindowDimension)) field.SetValue(edited,new WindowDimension(SizeUnit.Cells,60));
                 else throw new Exception("Add a test value for "+field.Name);
                 store.SavePreferences(defaults,edited);
                 var saved = store.Load().Preferences;
@@ -2783,8 +2806,9 @@ namespace Madobe {
             PressF11(grid,true);
             Check(frame.FormBorderStyle == FormBorderStyle.None,"consume a held F11 without toggling again");
             PressF11(grid);
-            Check(frame.FormBorderStyle == FormBorderStyle.Sizable && frame.WindowState == state &&
-                (state == FormWindowState.Normal ? frame.Bounds : frame.RestoreBounds) == normal,"restore the "+state+" window after F11");
+            var restored = frame.WindowState == FormWindowState.Normal ? frame.Bounds : frame.RestoreBounds;
+            Check(frame.FormBorderStyle == FormBorderStyle.Sizable && frame.WindowState == state && restored == normal,
+                "restore the "+state+" window after F11: "+normal+" -> "+frame.WindowState+" "+restored);
             Check(grid.Focused && (bool)Eval(n,"return vim.fn.mode()=='i' and not vim.g.f11_received"),
                 "keep editor focus and Insert mode while consuming F11");
             ExpectImeMode(grid,"<Esc>","n",false,"return to Normal after the fullscreen test");
@@ -2801,7 +2825,23 @@ namespace Madobe {
             }
         }
 
+        static void AnchorPositions() {
+            var area = new Rectangle(-1200,75,1001,801);
+            var size = new Size(400,300);
+            var x = new[]{-1180,-880,-619};
+            var y = new[]{105,355,546};
+            foreach (WindowAnchor anchor in Enum.GetValues(typeof(WindowAnchor))) {
+                var actual = WindowPlacement.AnchoredLocation(area,size,anchor,new Point(20,30));
+                Check(actual == new Point(x[(int)anchor%3],y[(int)anchor/3]),"apply inward offsets at "+anchor);
+            }
+            Check(WindowPlacement.AnchoredLocation(area,size,WindowAnchor.Center,new Point(-12,-25)) == new Point(-912,300),
+                "move left and up from the center with negative offsets");
+            Check(WindowPlacement.AnchoredLocation(area,size,WindowAnchor.BottomRight,new Point(Int32.MaxValue,Int32.MinValue)) ==
+                new Point(area.Left,area.Bottom-size.Height),"clamp extreme offsets without overflowing");
+        }
+
         static void StartupWindowSettings(string dir) {
+            AnchorPositions();
             string path = Path.Combine(dir,"window-options.json");
             var store = new SettingsStore(path);
             Rectangle expected;
@@ -2815,8 +2855,14 @@ namespace Madobe {
                 EditGuiSettings(frame,gear,false,dialog => {
                     var page = SelectSettingsTab(dialog,"Window");
                     Check(!page.Controls.Find("WindowX",true).Single().Visible,"hide coordinates when restoring the previous position");
-                    foreach (string key in new[]{"StartupPosition","StartupSize","StartupState"})
-                        page.Controls.Find(key,true).Single().ContextMenuStrip.Items[2].PerformClick();
+                    page.Controls.Find("StartupPosition",true).Single().ContextMenuStrip.Items[2].PerformClick();
+                    foreach (string field in new[]{"WindowWidth","WindowHeight"}) {
+                        var units = page.Controls.Find(field+"Unit",true).Single().ContextMenuStrip.Items;
+                        Check(units.Count == 4 && units[0].Text.StartsWith("前回") &&
+                            units[2].Text.Contains(field == "WindowWidth" ? "列" : "行"),"offer independent units for "+field);
+                        units[1].PerformClick();
+                    }
+                    page.Controls.Find("StartupState",true).Single().ContextMenuStrip.Items[2].PerformClick();
                     var x = page.Controls.Find("WindowX",true).Single();
                     var width = page.Controls.Find("WindowWidth",true).Single();
                     Check(x.Visible && width.Visible && x.Text == original.X.ToString() && width.Text == original.Width.ToString(),
@@ -2834,7 +2880,8 @@ namespace Madobe {
                     ((Button)dialog.AcceptButton).PerformClick();
                 });
                 var saved = store.Load().Preferences;
-                Check(saved.FixedPosition == expected.Location && saved.FixedSize == expected.Size &&
+                Check(saved.FixedPosition == expected.Location && saved.Width.Unit == SizeUnit.Pixels && saved.Width.Value == expected.Width &&
+                    saved.Height.Unit == SizeUnit.Pixels && saved.Height.Value == expected.Height &&
                     saved.State == StartupState.Maximized,"save fixed coordinates, size and state from another tab");
                 frame.Close();
                 PumpUntil(() => frame.IsDisposed,"close with different bounds from the fixed settings");
@@ -2847,23 +2894,132 @@ namespace Madobe {
                 EditGuiSettings(frame,(Button)frame.Controls["CaptionSettings"],false,dialog => {
                     var page = SelectSettingsTab(dialog,"Window");
                     page.Controls.Find("StartupPosition",true).Single().ContextMenuStrip.Items[1].PerformClick();
+                    ((RadioButton)page.Controls.Find("AnchorTopLeft",true).Single()).PerformClick();
+                    page.Controls.Find("AnchorOffsetX",true).Single().Text = "42";
                     ((Button)dialog.CancelButton).PerformClick();
                 });
-                Check(store.Load().Preferences.Position == StartupPosition.Fixed,"discard placement changes on cancel");
+                var unchanged = store.Load().Preferences;
+                Check(unchanged.Position == StartupPosition.Fixed && unchanged.Anchor == WindowAnchor.Center &&
+                    unchanged.AnchorOffset.IsEmpty,"discard placement changes on cancel");
+                EditGuiSettings(frame,(Button)frame.Controls["CaptionSettings"],false,dialog => {
+                    var page = SelectSettingsTab(dialog,"Window");
+                    page.Controls.Find("WindowWidthUnit",true).Single().ContextMenuStrip.Items[0].PerformClick();
+                    page.Controls.Find("WindowHeightUnit",true).Single().ContextMenuStrip.Items[0].PerformClick();
+                    Check(!page.Controls.Find("WindowWidth",true).Single().Visible,"hide dimensions for the previous size");
+                    page.Controls.Find("StartupPosition",true).Single().ContextMenuStrip.Items[1].PerformClick();
+                    ((RadioButton)page.Controls.Find("AnchorBottomRight",true).Single()).PerformClick();
+                    page.Controls.Find("AnchorOffsetX",true).Single().Text = "20";
+                    page.Controls.Find("AnchorOffsetY",true).Single().Text = "30";
+                    page.Controls.Find("StartupState",true).Single().ContextMenuStrip.Items[1].PerformClick();
+                    SelectSettingsTab(dialog,"General");
+                    ((Button)dialog.AcceptButton).PerformClick();
+                });
+                var previous = store.Load().Preferences;
+                Check(previous.Width.Unit == SizeUnit.Last && previous.Height.Unit == SizeUnit.Last,
+                    "clear the specified size when returning to the previous size");
                 frame.Close();
                 PumpUntil(() => frame.IsDisposed,"close the fixed placement window");
+            }
+            using (var frame = new EditorWindow(Array.Empty<string>(),path)) {
+                ShowTestWindow(frame);
+                var area = Screen.FromControl(frame).WorkingArea;
+                Check(frame.Size == expected.Size && frame.Right == area.Right-20 && frame.Bottom == area.Bottom-30,
+                    "relaunch at the bottom right with saved offsets and the previous size");
+                frame.Close();
+                PumpUntil(() => frame.IsDisposed,"close the anchored window");
             }
             using (var form = new Form()) {
                 var last = store.Load().Window;
                 var area = Screen.FromControl(form).WorkingArea;
-                var defaults = form.Size;
-                var options = new Preferences { Position=StartupPosition.Center,State=StartupState.Normal };
+                var options = new Preferences { Position=StartupPosition.Anchor,State=StartupState.Normal };
                 WindowPlacement.RestoreStartup(form,last,options);
                 Check(form.Size == expected.Size && form.Left == area.Left+(area.Width-form.Width)/2 &&
                     form.Top == area.Top+(area.Height-form.Height)/2,"center the previous size");
-                form.Size = defaults;
-                WindowPlacement.RestoreStartup(form,last,new Preferences { SizeMode=StartupSize.Default });
-                Check(form.Location == expected.Location && form.Size == defaults,"restore position independently of size");
+                var fixedSize = new Size(460,310);
+                var dimensions = new Preferences { Width=new WindowDimension(SizeUnit.Pixels,fixedSize.Width),
+                    Height=new WindowDimension(SizeUnit.Pixels,fixedSize.Height) };
+                WindowPlacement.RestoreStartup(form,last,dimensions);
+                Check(form.Location == last.Value.Bounds.Location && form.Size == fixedSize,"restore position independently of size");
+                dimensions.Position = StartupPosition.Anchor;
+                dimensions.Anchor = WindowAnchor.TopRight;
+                dimensions.AnchorOffset = new Point(16,24);
+                WindowPlacement.RestoreStartup(form,last,dimensions);
+                Check(form.Right == area.Right-16 && form.Top == area.Top+24 && form.Size == fixedSize,
+                    "anchor after applying a fixed size");
+            }
+        }
+
+        static void IndependentDimensions(string dir) {
+            using (var form = new Form()) {
+                var area = Screen.FromControl(form).WorkingArea;
+                form.Bounds = new Rectangle(area.Left+10,area.Top+10,425,320);
+                var last = WindowPlacement.Capture(form,false);
+                var cell = new Size(8,16);
+                var border = new Size(16,39);
+                int[] widths = { 425,500,496,(area.Width+1)/2 };
+                int[] heights = { 320,290,359,area.Height };
+                int[] x = { 0,500,60,50 }, y = { 0,290,20,100 };
+                for (int i=0; i<4; i++) for (int j=0; j<4; j++) {
+                    var options = new Preferences { Width=new WindowDimension((SizeUnit)i,x[i]),
+                        Height=new WindowDimension((SizeUnit)j,y[j]) };
+                    WindowPlacement.RestoreStartup(form,last,options,cell,border);
+                    Check(form.Width == widths[i] && form.Height == heights[j] && form.WindowState == FormWindowState.Normal,
+                        "combine "+options.Width.Unit+" width with "+options.Height.Unit+" height");
+                }
+            }
+            string path = Path.Combine(dir,"window-dimensions.json");
+            string config = Path.Combine(dir,"dimensions.lua");
+            File.WriteAllText(config,"vim.o.guifont='Consolas:h14'\nvim.o.linespace=3\n");
+            var store = new SettingsStore(path);
+            store.SavePreferences(new Preferences(),new Preferences {
+                Width=new WindowDimension(SizeUnit.Cells,56),Height=new WindowDimension(SizeUnit.Cells,16),
+                Position=StartupPosition.Anchor,Anchor=WindowAnchor.BottomRight });
+            using (var frame = new EditorWindow(new[]{"-u",config},path)) {
+                var grid = ShowTestWindow(frame);
+                Check(grid.Columns == 56 && grid.Rows == 16 && (bool)Eval(grid.Engine,"return vim.o.columns==56 and vim.o.lines==16"),
+                    "fit both grid dimensions after loading guifont and linespace: "+grid.Columns+"x"+grid.Rows);
+                EditGuiSettings(frame,(Button)frame.Controls["CaptionSettings"],false,dialog => {
+                    var page = SelectSettingsTab(dialog,"Window");
+                    var width = page.Controls.Find("WindowWidth",true).Single();
+                    var height = page.Controls.Find("WindowHeight",true).Single();
+                    width.Text = "40";
+                    ((Button)page.Controls.Find("WindowWidthCurrent",true).Single()).PerformClick();
+                    Check(width.Text == "56","copy the current number of columns");
+                    width.Text = "60";
+                    var units = page.Controls.Find("WindowHeightUnit",true).Single().ContextMenuStrip.Items;
+                    units[3].PerformClick();
+                    height.Text = "100";
+                    units[2].PerformClick();
+                    Check(height.Text == "16" && width.Text == "60","keep edits independent when changing height units");
+                    units[3].PerformClick();
+                    ((Button)dialog.AcceptButton).PerformClick();
+                });
+                frame.Close();
+                PumpUntil(() => frame.IsDisposed,"close the grid-sized window");
+            }
+            using (var frame = new EditorWindow(new[]{"-u",config},path)) {
+                var grid = ShowTestWindow(frame);
+                var area = Screen.FromControl(frame).WorkingArea;
+                Check(grid.Columns == 60 && frame.Height == area.Height && frame.Right == area.Right &&
+                    frame.WindowState == FormWindowState.Normal,"relaunch with columns and full work-area height at the right edge");
+                frame.Close();
+                PumpUntil(() => frame.IsDisposed,"close the mixed-unit window");
+            }
+            string maximized = Path.Combine(dir,"maximized-dimensions.json");
+            new SettingsStore(maximized).SavePreferences(new Preferences(),new Preferences {
+                Height=new WindowDimension(SizeUnit.Cells,17),State=StartupState.Maximized,
+                Position=StartupPosition.Anchor,Anchor=WindowAnchor.BottomRight });
+            using (var frame = new EditorWindow(new[]{"-u",config},maximized)) {
+                int initialWidth = 0;
+                frame.Load += (sender,e) => initialWidth = frame.Width;
+                var grid = ShowTestWindow(frame);
+                Check(frame.WindowState == FormWindowState.Maximized,"start maximized with independent normal dimensions");
+                frame.WindowState = FormWindowState.Normal;
+                var area = Screen.FromControl(frame).WorkingArea;
+                Check(frame.Width == Math.Min(initialWidth,area.Width) && grid.Rows == 17 && frame.Bottom == area.Bottom,
+                    "keep the initial width and 17 rows after maximizing without previous bounds: "+frame.Bounds+" rows="+grid.Rows);
+                frame.Close();
+                PumpUntil(() => frame.IsDisposed,"close the restored mixed-unit window");
             }
         }
 
@@ -2945,12 +3101,14 @@ namespace Madobe {
                 dispatch.BeginInvoke((Action)(() => {
                     try {
                         if (captionOnly) {
+                            IndependentDimensions(Directory.CreateDirectory(Path.Combine(args[0],"dpi")).FullName);
                             CaptionGeometryAndButtons(args[0]);
                             MousePointer(args[0]);
                         }
                         else {
                             SettingsPersistence(args[0]); Updates(args[0]); StartupErrors(args[0]); StartupPresentation(args[0]);
-                            StartupWindowSettings(args[0]); FontSettings(args[0]); ChangeGuiSettings(args[0]); Scrollbars(args[0]);
+                            StartupWindowSettings(args[0]); IndependentDimensions(args[0]);
+                            FontSettings(args[0]); ChangeGuiSettings(args[0]); Scrollbars(args[0]);
                             CachedRowScrolling(); JapaneseRowPixels(); InputDamage(false); InputDamage(true);
                             PresentationDamage(); ProgrammingLigatures(args[0]);
                             AttachToServer(args[0]); FontFamilyNames(); Candidates(); Editor(args[0]); IconFallback(args[0]);

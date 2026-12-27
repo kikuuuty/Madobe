@@ -88,6 +88,15 @@ namespace Madobe {
             if (command != 0) WindowCommand(command);
         }
 
+        // Our custom caption plus the thin top border occupies the standard caption and frame.
+        Size NormalFrameSize() {
+            var parameters = CreateParams;
+            var rect = new FrameRect();
+            if (AdjustWindowRectExForDpi(ref rect,parameters.Style | WsCaption,false,parameters.ExStyle,DeviceDpi))
+                return new Size(rect.Right-rect.Left,rect.Bottom-rect.Top);
+            return Size-grid.ClientSize;
+        }
+
         int CaptionHeight(bool maximized) {
             int dpi = DeviceDpi;
             if (!maximized) {
