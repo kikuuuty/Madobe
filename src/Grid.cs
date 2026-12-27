@@ -37,7 +37,14 @@ namespace Madobe {
         readonly Dictionary<FontStyle,bool> fixedPitchStyles = new Dictionary<FontStyle,bool>();
         readonly Dictionary<KeyValuePair<UnderlineStyle,Color>,TextureBrush> underlineBrushes =
             new Dictionary<KeyValuePair<UnderlineStyle,Color>,TextureBrush>();
-        readonly Dictionary<int,int> dirtyRows = new Dictionary<int,int>();
+        struct Damage {
+            public int First, End;
+            public void Include(Damage other) {
+                First = Math.Min(First,other.First);
+                End = Math.Max(End,other.End);
+            }
+        }
+        readonly Dictionary<int,Damage> dirtyRows = new Dictionary<int,Damage>();
         Color fore = Color.FromArgb(219,227,237), back = Color.FromArgb(20,22,26);
         internal Color DefaultForeground { get { return fore; } }
         internal static readonly Color DefaultFullWidthCursor = Color.FromArgb(255,180,84);
@@ -135,10 +142,12 @@ namespace Madobe {
                 asciiRuns[r] = null;
             cells[r,c] = value;
         }
-        void Mark(int r,int first = 0) {
+        void Mark(int r,int first = 0,int end = Int32.MaxValue) {
             if (r < 0 || r >= cells.GetLength(0)) return;
-            int old;
-            if (!dirtyRows.TryGetValue(r,out old) || first < old) dirtyRows[r] = first;
+            var area = new Damage { First=first, End=end };
+            Damage old;
+            if (dirtyRows.TryGetValue(r,out old)) area.Include(old);
+            dirtyRows[r] = area;
         }
         int DamageStart(int r,int x) {
             if (x <= 0 || x >= cells.GetLength(1)) return 0;
@@ -150,6 +159,18 @@ namespace Madobe {
                 while (first > 0 && cells[r,first-1].Style == cells[r,first].Style &&
                     SingleAscii(cells[r,first-1].Text)) first--;
             return first;
+        }
+        int DamageEnd(int r,int x) {
+            // The untouched suffix may join or split an ASCII ligature, or
+            // contain the second half of the last updated cell.
+            int width = cells.GetLength(1);
+            if (x >= width) return width;
+            if (cells[r,x].Text == "") return x+1;
+            if (!ligatures || !SingleAscii(cells[r,x].Text)) return x;
+            int end = x+1;
+            while (end < width && cells[r,end].Style == cells[r,x].Style &&
+                SingleAscii(cells[r,end].Text)) end++;
+            return end;
         }
         void InvalidateCursor() {
             // Preedit can shift horizontally at the window edge, but stays on one grid row.
@@ -212,7 +233,9 @@ namespace Madobe {
                     dirtyAll = true; break;
                 case "grid_cursor_goto":
                     if (row != I(p[1]) || col != I(p[2])) {
-                        Mark(row,col); row = I(p[1]); col = I(p[2]); Mark(row,col);
+                        Mark(row,col,col+2);
+                        row = I(p[1]); col = I(p[2]);
+                        Mark(row,col,col+2);
                         RestartCursorBlink();
                         RemeasurePreedit();
                     }
@@ -220,13 +243,14 @@ namespace Madobe {
                 case "grid_line":
                     int y = I(p[1]), x = I(p[2]), hl = 0;
                     if (y < 0 || y >= cells.GetLength(0)) break;
-                    Mark(y,DamageStart(y,x));
+                    int from = DamageStart(y,x);
                     foreach (object[] cell in (object[])p[3]) {
                         if (cell.Length >= 2) hl = I(cell[1]);
                         int repeat = cell.Length > 2 ? I(cell[2]) : 1;
                         var value = new Cell { Text = (string)cell[0], Style = hl };
                         for (int i=0; i<repeat && x<cells.GetLength(1); i++,x++) SetCell(y,x,value);
                     }
+                    Mark(y,from,DamageEnd(y,x));
                     receivedGridLine = true;
                     break;
                 case "grid_scroll":
@@ -276,13 +300,15 @@ namespace Madobe {
                     else foreach (var dirty in dirtyRows) {
                         int r = dirty.Key;
                         if (dirtyRows.ContainsKey(r-1)) continue;
-                        int end = r+1, first = dirty.Value, next;
+                        int end = r+1;
+                        Damage area = dirty.Value, next;
                         while (dirtyRows.TryGetValue(end,out next)) {
-                            first = Math.Min(first,next);
+                            area.Include(next);
                             end++;
                         }
-                        int start = first*cw;
-                        if (start < Width) Invalidate(new Rectangle(start,r*ch,Width-start,(end-r)*ch));
+                        int start = area.First*cw;
+                        int limit = area.End >= cells.GetLength(1) ? Width : Math.Min(Width,area.End*cw);
+                        if (start < limit) Invalidate(new Rectangle(start,r*ch,limit-start,(end-r)*ch));
                     }
                     dirtyAll = false; dirtyRows.Clear();
                     PositionIme();
@@ -452,7 +478,7 @@ namespace Madobe {
             int last = Math.Min(cells.GetLength(0),(clip.Bottom-1)/ch+1);
             if (last-first <= 1 || !paintedRows.Paint(this,g,clip,first,last)) {
                 base.OnPaintBackground(e);
-                for (int r=first; r<last; r++) PaintRow(g,r,r*ch,clip.Left,false);
+                for (int r=first; r<last; r++) PaintRow(g,r,r*ch,clip.Left,false,clipRight:clip.Right);
             } else if (clip.Bottom > last*ch) {
                 // Cached rows already include their entire background. Clear
                 // only the strip below the last row, including during resize.
@@ -464,10 +490,10 @@ namespace Madobe {
             if (Scrollbars != null) Scrollbars.Paint(g,e.ClipRectangle);
             PaintIme(g);
         }
-        void PaintRow(Graphics g,int r,int top,int clipLeft,bool cursorOnly,RowCache cache = null) {
+        void PaintRow(Graphics g,int r,int top,int clipLeft,bool cursorOnly,RowCache cache = null,int clipRight = Int32.MaxValue) {
             int width = cells.GetLength(1);
             int asciiIndex = 0;
-            for (int c=0; c<width;) {
+            for (int c=0; c<width && c*cw<clipRight;) {
                 Cell cell = cells[r,c];
                 Style s; styles.TryGetValue(cell.Style,out s);
                 Color fg = s == null || s.Fore.IsEmpty ? fore : s.Fore;
@@ -609,6 +635,14 @@ namespace Madobe {
         internal void PrepareInput() {
             RuntimeHelpers.PrepareDelegate(new Action<KeyEventArgs>(OnKeyDown));
             RuntimeHelpers.PrepareDelegate(new Action<KeyPressEventArgs>(OnKeyPress));
+        }
+        internal void PrepareWideText() {
+            // Warm GDI font fallback on the UI thread after the first frame.
+            // Measuring alone leaves the first CJK keystroke to initialize drawing.
+            if (fonts.Primary.Faces.Count == 0) return;
+            using (var image = new Bitmap(2*cw,ch))
+            using (var g = Graphics.FromImage(image))
+                DrawCellText(g,"漢",FontStyle.Regular,new Rectangle(0,0,2*cw,ch),fore);
         }
         [DllImport("user32")] static extern uint MapVirtualKeyW(uint code,uint mapType);
         protected override void OnKeyDown(KeyEventArgs e) {

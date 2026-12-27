@@ -242,7 +242,10 @@ namespace Madobe {
             SetCloak(false);
             if (attached) ResizeGrid();
             // Show the first GDI frame before preparing the presentation surface.
-            Post(grid.EnableFlipPresentation);
+            Post(() => {
+                grid.EnableFlipPresentation();
+                grid.PrepareWideText();
+            });
         }
         void DragFilesOver(object sender,DragEventArgs e) {
             e.Effect = attached && !stopped && !confirming && e.Data.GetDataPresent(DataFormats.FileDrop,false)

@@ -2210,6 +2210,28 @@ namespace Madobe {
                 Check(areas.Count == 2 && areas.Contains(new Rectangle(4*cw,0,6*cw,ch)) &&
                     areas.Contains(new Rectangle(0,4*ch,10*cw,ch)),
                     "repaint the possible ligature and status line without repainting preceding wide glyphs " + String.Join(", ",areas));
+                GridEvent(grid,"grid_line",1,2,0,Array.ConvertAll(new[]{"日","","本","","語","","文","","字",""},t => new object[]{t,0}));
+                GridEvent(grid,"flush");
+                grid.Update();
+                areas.Clear();
+                GridEvent(grid,"grid_line",1,2,2,new object[]{new object[]{"漢",0}});
+                GridEvent(grid,"flush");
+                grid.Update();
+                Check(areas.Count == 1 && areas[0] == new Rectangle(2*cw,2*ch,2*cw,ch),
+                    "repaint both halves of a replaced wide glyph without redrawing the Japanese suffix");
+                areas.Clear();
+                GridEvent(grid,"grid_line",1,2,2,new object[]{new object[]{"=",0},new object[]{">"}});
+                GridEvent(grid,"grid_line",1,2,6,new object[]{new object[]{"仮",0},new object[]{""}});
+                GridEvent(grid,"flush");
+                grid.Update();
+                Check(areas.Count == 1 && areas[0] == new Rectangle(2*cw,2*ch,6*cw,ch),
+                    "merge separated edits on one line while preserving both outer glyphs");
+                areas.Clear();
+                GridEvent(grid,"grid_line",1,2,2,new object[]{new object[]{"!",0}});
+                GridEvent(grid,"flush");
+                grid.Update();
+                Check(areas.Count == 1 && areas[0] == new Rectangle(2*cw,2*ch,2*cw,ch),
+                    "include the rest of a possible ligature before a wide glyph");
                 areas.Clear();
                 grid.Width -= cw;
                 grid.Invalidate(new Rectangle(0,0,cw,ch));
