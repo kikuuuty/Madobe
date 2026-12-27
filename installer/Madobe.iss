@@ -19,6 +19,7 @@ Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
 ShowLanguageDialog=no
+ChangesAssociations=yes
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
@@ -35,6 +36,68 @@ Type: files; Name: "{app}\fonts\MadobeIcons.ttf"
 
 [Icons]
 Name: "{autoprograms}\Madobe"; Filename: "{app}\madobe.exe"; WorkingDir: "%USERPROFILE%"
+
+[Registry]
+Root: HKLM; Subkey: "Software\Classes\Madobe.Text"; ValueType: string; ValueData: "Madobe"; Flags: uninsdeletekey
+Root: HKLM; Subkey: "Software\Classes\Madobe.Text\DefaultIcon"; ValueType: string; ValueData: """{app}\madobe.exe"",0"
+Root: HKLM; Subkey: "Software\Classes\Madobe.Text\shell\open\command"; ValueType: string; ValueData: """{app}\madobe.exe"" ""%1"""
+
+; Only add our ProgID to the shared list. Leave the default handler unchanged.
+#define OpenWith(str Ext) 'Root: HKLM; Subkey: "Software\Classes\.' + Ext + '\OpenWithProgids"; ValueType: string; ValueName: "Madobe.Text"; ValueData: ""; Flags: uninsdeletevalue uninsdeletekeyifempty'
+#emit OpenWith("txt")
+#emit OpenWith("md")
+#emit OpenWith("markdown")
+#emit OpenWith("log")
+#emit OpenWith("csv")
+#emit OpenWith("tsv")
+#emit OpenWith("json")
+#emit OpenWith("jsonc")
+#emit OpenWith("xml")
+#emit OpenWith("yaml")
+#emit OpenWith("yml")
+#emit OpenWith("toml")
+#emit OpenWith("ini")
+#emit OpenWith("cfg")
+#emit OpenWith("conf")
+#emit OpenWith("properties")
+#emit OpenWith("html")
+#emit OpenWith("htm")
+#emit OpenWith("css")
+#emit OpenWith("scss")
+#emit OpenWith("js")
+#emit OpenWith("jsx")
+#emit OpenWith("mjs")
+#emit OpenWith("cjs")
+#emit OpenWith("ts")
+#emit OpenWith("tsx")
+#emit OpenWith("vue")
+#emit OpenWith("svelte")
+#emit OpenWith("c")
+#emit OpenWith("h")
+#emit OpenWith("cpp")
+#emit OpenWith("hpp")
+#emit OpenWith("cc")
+#emit OpenWith("cxx")
+#emit OpenWith("cs")
+#emit OpenWith("fs")
+#emit OpenWith("vb")
+#emit OpenWith("java")
+#emit OpenWith("kt")
+#emit OpenWith("go")
+#emit OpenWith("rs")
+#emit OpenWith("swift")
+#emit OpenWith("py")
+#emit OpenWith("rb")
+#emit OpenWith("php")
+#emit OpenWith("lua")
+#emit OpenWith("vim")
+#emit OpenWith("sql")
+#emit OpenWith("sh")
+#emit OpenWith("bash")
+#emit OpenWith("ps1")
+#emit OpenWith("psm1")
+#emit OpenWith("bat")
+#emit OpenWith("cmd")
 
 [Run]
 Filename: "{autoprograms}\Madobe.lnk"; Description: "{cm:LaunchProgram,Madobe}"; Flags: shellexec postinstall skipifdoesntexist skipifsilent

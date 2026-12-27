@@ -14,6 +14,8 @@ Madobe は Windows 11 x64 向けの軽量な Neovim GUI です。普段の `init
 2. [GitHub Releases](https://github.com/kikuuuty/Madobe/releases/latest) の「Assets」から `Madobe-<バージョン>-Setup-x64.exe` をダウンロードし、管理者権限でインストールします。
 3. スタートメニューから「Madobe」を起動します。ファイルはエクスプローラーから編集画面にドラッグ＆ドロップして開けます。
 
+インストールすると、`.txt`、`.md`、`.json`、`.lua`、`.cs` などのファイルを右クリックして「プログラムから開く」から Madobe を選べます。インストール時に既定のアプリは変更されません。
+
 `nvim.exe` が見つからない場合は、実行ファイルのあるフォルダーを `PATH` に追加してください。環境変数 `MADOBE_NVIM` に `nvim.exe` のフルパスを指定すると、`PATH` より優先されます。
 
 ## 設定
