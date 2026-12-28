@@ -1563,7 +1563,10 @@ namespace Madobe {
                 PumpUntil(() => !frame.IsDisposed && !frame.Text.StartsWith("終了の確認"),"keep the editor open after Escape");
                 Check((string)Eval(grid.Engine,"return vim.api.nvim_get_current_line()") == "unsaved","keep the unsaved edits");
                 Eval(grid.Engine,"vim.bo.modified=false");
+                bool flashed = false;
+                frame.TextChanged += (s,e) => flashed |= frame.Text.StartsWith("終了の確認");
                 ClickButton(close,() => frame.IsDisposed,"close near the top of the button when no changes need saving",true);
+                Check(!flashed,"never flash the confirmation title after clearing edits");
             }
         }
 
@@ -2611,8 +2614,7 @@ namespace Madobe {
                     Check(pathComparer.Equals((string)Eval(n,"return vim.fn.getcwd()"),Path.GetFullPath(folder)) &&
                         pathComparer.Equals((string)Eval(n,"return vim.fn.fnamemodify(vim.fn.argv(1), ':p')"),Path.Combine(dir,"other.txt")),
                         "preserve the first file's working directory and resolve all original relative paths");
-                    frame.Close();
-                    PumpUntil(() => frame.IsDisposed,"close the file-only launch");
+                    CloseWithoutPrompt(frame,"close the file-only launch");
                 }
                 using (var frame = new EditorWindow(new[]{folder+Path.DirectorySeparatorChar},state)) {
                     var n = ShowTestWindow(frame).Engine;
@@ -2960,8 +2962,7 @@ namespace Madobe {
                 var area = Screen.FromControl(frame).WorkingArea;
                 Check(frame.Size == expected.Size && frame.Right == area.Right-20 && frame.Bottom == area.Bottom-30,
                     "relaunch at the bottom right with saved offsets and the previous size");
-                frame.Close();
-                PumpUntil(() => frame.IsDisposed,"close the anchored window");
+                CloseWithoutPrompt(frame,"close the anchored window");
             }
             using (var form = new Form()) {
                 var last = store.Load().Window;
@@ -3056,6 +3057,14 @@ namespace Madobe {
                 frame.Close();
                 PumpUntil(() => frame.IsDisposed,"close the restored mixed-unit window");
             }
+        }
+
+        static void CloseWithoutPrompt(EditorWindow frame,string description) {
+            bool flashed = false;
+            frame.TextChanged += (s,e) => flashed |= frame.Text.StartsWith("終了の確認");
+            frame.Close();
+            PumpUntil(() => frame.IsDisposed,description);
+            Check(!flashed,description+" without flashing the confirmation title");
         }
 
         static void DropAndPlacement(string dir) {

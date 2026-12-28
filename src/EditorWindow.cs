@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
 using System.Runtime.CompilerServices;
@@ -381,8 +382,23 @@ namespace Madobe {
                 Post(() => Finish(""));
                 return;
             }
-            Text = "終了の確認 — 画面下部で選択してください  ·  Esc で編集に戻る";
-            try { await nvim.Call("nvim_command","confirm qall"); }
+            try {
+                var quit = nvim.Call("nvim_command","confirm qall");
+                // Slow exit hooks can also keep :qall pending. Only r? means a
+                // confirmation prompt is actually waiting for input.
+                while (await Task.WhenAny(quit,Task.Delay(100)) != quit) {
+                    if (quit.IsCompleted || stopped || IsDisposed) break;
+                    Dictionary<string,object> mode;
+                    try { mode = (Dictionary<string,object>)await nvim.Call("nvim_get_mode"); }
+                    catch (IOException) { break; } // The transport can close during the probe.
+                    if (quit.IsCompleted || stopped || IsDisposed) break;
+                    if ((string)mode["mode"] == "r?") {
+                        Text = "終了の確認 — 画面下部で選択してください  ·  Esc で編集に戻る";
+                        break;
+                    }
+                }
+                await quit;
+            }
             catch (IOException ex) {
                 if (!stopped && ex.Message.Length > 0)
                     MessageBox.Show(this,ex.Message,"Madobe",MessageBoxButtons.OK,MessageBoxIcon.Information);
