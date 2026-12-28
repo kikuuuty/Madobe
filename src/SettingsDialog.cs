@@ -233,17 +233,10 @@ namespace Madobe {
             base.OnLoad(e);
             var area = Screen.FromControl(Owner).WorkingArea;
             var margin = SizeFromClientSize(new Size(0,0));
-            int availableHeight = Math.Max(1,area.Height-margin.Height);
-            int inset = Px(18);
-            int belowCaption = Owner.PointToScreen(new Point(0,Owner.Padding.Top)).Y+inset;
-            int belowHeight = area.Bottom-belowCaption-margin.Height;
-            if (belowHeight >= Px(DialogHeight)) availableHeight = Math.Min(availableHeight,belowHeight);
             ClientSize = new Size(Math.Min(Px(DialogWidth),Math.Max(1,area.Width-margin.Width)),
-                Math.Min(Px(DialogHeight),availableHeight));
-            int left = Owner.Right-Width-inset;
-            if (Width+inset > Owner.Width) left = Owner.Left+(Owner.Width-Width)/2;
+                Math.Min(Px(DialogHeight),Math.Max(1,area.Height-margin.Height)));
+            int left = Owner.Left+(Owner.Width-Width)/2;
             int top = Owner.Top+(Owner.Height-Height)/2;
-            if (belowCaption+Height <= area.Bottom) top = Math.Max(top,belowCaption);
             Location = new Point(Math.Max(area.Left,Math.Min(area.Right-Width,left)),
                 Math.Max(area.Top,Math.Min(area.Bottom-Height,top)));
         }

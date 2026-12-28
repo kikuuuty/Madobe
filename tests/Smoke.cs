@@ -1575,7 +1575,17 @@ namespace Madobe {
                     var dialog = Application.OpenForms.OfType<SettingsDialog>().SingleOrDefault();
                     if (dialog == null || !dialog.Visible) return;
                     timer.Stop();
-                    try { edit(dialog); ran = true; }
+                    try {
+                        var area = Screen.FromControl(frame).WorkingArea;
+                        Check(area.Contains(dialog.Bounds) &&
+                            (Math.Abs(dialog.Left+dialog.Right-frame.Left-frame.Right) <= 1 ||
+                                dialog.Left == area.Left || dialog.Right == area.Right) &&
+                            (Math.Abs(dialog.Top+dialog.Bottom-frame.Top-frame.Bottom) <= 1 ||
+                                dialog.Top == area.Top || dialog.Bottom == area.Bottom),
+                            "center settings over Madobe within the working area");
+                        edit(dialog);
+                        ran = true;
+                    }
                     catch (Exception ex) { failure = ex; }
                     finally {
                         if (dialog.PendingSave == null && dialog.DialogResult == DialogResult.None) dialog.Close();
