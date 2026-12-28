@@ -3,6 +3,7 @@ param(
     [ValidateRange(1,1000)][int]$Rounds = 10,
     [ValidateRange(1,16)][int]$Samples = 10,
     [string]$CsvPath,
+    [Parameter(Mandatory,ParameterSetName='Workloads')][switch]$Workloads,
     [Parameter(ParameterSetName='Console')][switch]$Check,
     [Parameter(Mandatory,ParameterSetName='Save')][switch]$SaveBaseline,
     [Parameter(Mandatory,ParameterSetName='Compare')][switch]$CompareBaseline,
@@ -11,6 +12,11 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $desktop = $SaveBaseline -or $CompareBaseline
+if ($Workloads) {
+    if (!$PSBoundParameters.ContainsKey('Rounds')) { $Rounds = 3 }
+    if (!$CsvPath) { $CsvPath = Join-Path $PSScriptRoot '..\bin\workloads.csv' }
+    . "$PSScriptRoot\Workloads.ps1"
+}
 . "$PSScriptRoot\PerformanceBaseline.ps1"
 
 $root = Split-Path $PSScriptRoot -Parent
@@ -18,7 +24,7 @@ $nvim = if ($env:MADOBE_NVIM) { (Get-Item -LiteralPath $env:MADOBE_NVIM).FullNam
         else { (Get-Command nvim.exe -CommandType Application | Select-Object -First 1).Source }
 $version = & $nvim --version | Select-Object -First 1
 if ($desktop) {
-    if (!$BaselinePath) { $BaselinePath = Join-Path $root 'bin\performance-baseline.json' }
+    if (!$BaselinePath) { $BaselinePath = Join-Path $root 'bin\performance-baseline-v2.json' }
     if ($Rounds -lt 10 -or $Samples -lt 5) { throw 'Use at least 10 rounds and 5 samples for regression checks.' }
     $BaselinePath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($BaselinePath)
     if ($CsvPath -and $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($CsvPath) -eq $BaselinePath) {
@@ -27,18 +33,27 @@ if ($desktop) {
     if ($CompareBaseline -and !(Test-Path -LiteralPath $BaselinePath -PathType Leaf)) {
         throw "Missing baseline: $BaselinePath. Run with -SaveBaseline on a known good build first."
     }
+    if ($CompareBaseline) {
+        $previous = Get-Content -LiteralPath $BaselinePath -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($previous.Schema -ne 2) { throw 'Incompatible schema. Run -SaveBaseline for the expanded tests first.' }
+    }
 }
 $temp = Join-Path ([IO.Path]::GetTempPath()) ('madobe-perf-' + [Guid]::NewGuid().ToString('N'))
 [IO.Directory]::CreateDirectory($temp) | Out-Null
 try {
     & "$root\build.ps1" -OutputDirectory $temp -PerformanceTest | Out-Null
     $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-    & $csc /nologo /target:exe /platform:x64 /optimize+ /codepage:65001 "/out:$temp\measure.exe" "$PSScriptRoot\Performance.cs" "$PSScriptRoot\DesktopPerformance.cs"
+    & $csc /nologo /target:exe /platform:x64 /optimize+ /codepage:65001 "/out:$temp\measure.exe" "$PSScriptRoot\Performance.cs" "$PSScriptRoot\DesktopPerformance.cs" "$PSScriptRoot\Workloads.cs"
     if ($LASTEXITCODE -ne 0) { throw 'Benchmark compilation failed.' }
 
     # Give the runner its own hidden Windows console. Never write to the
     # caller's input buffer, or send keystrokes to the foreground window.
     $arguments = "$Rounds $Samples"
+    if ($Workloads) {
+        New-WorkloadFiles $root $temp $nvim
+        Copy-Item -LiteralPath "$PSScriptRoot\workload.vim" -Destination $temp
+        $arguments += ' workloads'
+    }
     if ($desktop) {
         Copy-Item -LiteralPath "$PSScriptRoot\input.vim","$PSScriptRoot\scroll.vim","$PSScriptRoot\Frames.cpp" -Destination $temp
         Push-Location -LiteralPath $temp
@@ -57,12 +72,13 @@ try {
     $info.EnvironmentVariables.Remove('TERM')
     $info.EnvironmentVariables.Remove('MADOBE_TEST_SCROLL')
     $info.EnvironmentVariables.Remove('MADOBE_TEST_DESKTOP')
-    if ($desktop) { $info.EnvironmentVariables['MADOBE_TEST_DESKTOP'] = '1' }
+    if ($desktop -or $Workloads) { $info.EnvironmentVariables['MADOBE_TEST_DESKTOP'] = '1' }
     foreach ($kind in 'CONFIG','DATA','CACHE','STATE') {
         $info.EnvironmentVariables["XDG_$($kind)_HOME"] = Join-Path $temp $kind
     }
     Write-Host "$nvim ($version)"
-    if ($desktop) { Write-Host "Measuring $Rounds rounds and full-screen scrolling. Keep the primary screen unobstructed." }
+    if ($Workloads) { Write-Host "Measuring $Rounds rounds of five full-screen file workloads." }
+    elseif ($desktop) { Write-Host "Measuring $Rounds rounds and full-screen scrolling. Keep the primary screen unobstructed." }
     else { Write-Host "Warming up once, then measuring $Rounds pairs..." }
     $runner = [Diagnostics.Process]::Start($info)
     try {
@@ -74,6 +90,12 @@ try {
             throw "Benchmark failed (exit $($runner.ExitCode))."
         }
     } finally { $runner.Dispose() }
+    if ($Workloads) {
+        $CsvPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($CsvPath)
+        [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($CsvPath)) | Out-Null
+        Export-WorkloadResults $temp $CsvPath $Rounds $version
+        return
+    }
     if ($CsvPath) { Copy-Item -LiteralPath "$temp\samples.csv" -Destination $CsvPath }
     $data = Import-Csv -LiteralPath "$temp\samples.csv"
     if ($desktop) {
@@ -85,7 +107,6 @@ try {
             $current | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $BaselinePath -Encoding UTF8
             Write-Host "Saved baseline: $BaselinePath"
         } else {
-            $previous = Get-Content -LiteralPath $BaselinePath -Raw -Encoding UTF8 | ConvertFrom-Json
             Compare-PerformanceBaseline $previous $current
         }
         return
@@ -94,8 +115,8 @@ try {
     $slower = @()
     $summary = foreach ($metric in 'Startup','FirstKey','ASCII','Japanese','Exit') {
         $group = $data | Where-Object Metric -eq $metric
-        $gui = Get-LatencyStatistics ($group | Where-Object Target -eq 'Madobe')
-        $tui = Get-LatencyStatistics ($group | Where-Object Target -eq 'Console')
+        $gui = Get-SampleStatistics ($group | Where-Object Target -eq 'Madobe')
+        $tui = Get-SampleStatistics ($group | Where-Object Target -eq 'Console')
         if ($gui.Median -gt $tui.Median) { $slower += $metric }
         [pscustomobject]@{
             Metric = $metric

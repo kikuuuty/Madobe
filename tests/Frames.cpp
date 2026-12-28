@@ -60,7 +60,7 @@ extern "C" __declspec(dllexport) void EndCapture() {
     device.Reset();
 }
 
-extern "C" __declspec(dllexport) HRESULT NextFrame(HWND grid,int width,int height,BOOL startup,LONGLONG* ticks) {
+extern "C" __declspec(dllexport) HRESULT NextFrame(HWND grid,int width,int height,BOOL startup,LONGLONG* ticks,int* step) {
     *ticks = 0;
     DXGI_OUTDUPL_FRAME_INFO info = {};
     ComPtr<IDXGIResource> resource;
@@ -77,6 +77,13 @@ extern "C" __declspec(dllexport) HRESULT NextFrame(HWND grid,int width,int heigh
     int h = startup ? std::min(height+64,160) : std::min(height,160);
     int x = r.left + (startup ? 0 : width-w);
     int y = r.top;
+    if (step) {
+        x = r.left + 12*width;
+        y += height/2;
+        w = 7*width;
+        h = 1;
+        if (w>512) return E_BOUNDS;
+    }
     if (x<0 || y<0 || x+w>screen.right || y+h>screen.bottom) return E_BOUNDS;
     ComPtr<ID3D11Texture2D> texture;
     CHECK(resource.As(&texture));
@@ -84,6 +91,20 @@ extern "C" __declspec(dllexport) HRESULT NextFrame(HWND grid,int width,int heigh
     context->CopySubresourceRegion(crop.Get(),0,0,0,0,texture.Get(),0,&box);
     D3D11_MAPPED_SUBRESOURCE map;
     CHECK(context->Map(crop.Get(),0,D3D11_MAP_READ,0,&map));
+    if (step) {
+        int value = 0;
+        for (int i=0; i<7; ++i) {
+            auto p = static_cast<const BYTE*>(map.pData)+4*(i*width+width/2);
+            bool one = p[1]>170 && p[0]<150;
+            bool zero = p[0]>200 && p[1]<150;
+            if (p[2]>50 || !(one || zero)) { value = -1; break; }
+            value = value*2 + int(one);
+        }
+        context->Unmap(crop.Get(),0);
+        *step = value;
+        if (value>=0) *ticks = info.LastPresentTime.QuadPart;
+        return S_OK;
+    }
     int green = 0;
     for (int row=0; row<h; row++) {
         auto p = static_cast<const BYTE*>(map.pData)+row*map.RowPitch;

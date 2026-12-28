@@ -8,7 +8,8 @@ using System.Threading;
 internal sealed partial class Performance {
     [DllImport("frames.dll")] static extern int InitializeCapture(out int width,out int height,out int hz);
     [DllImport("frames.dll")] static extern void EndCapture();
-    [DllImport("frames.dll")] static extern int NextFrame(IntPtr hwnd,int width,int height,bool startup,out long ticks);
+    [DllImport("frames.dll")] static extern int NextFrame(IntPtr hwnd,int width,int height,bool startup,out long ticks,IntPtr unused);
+    [DllImport("frames.dll",EntryPoint="NextFrame")] static extern int ScrollFrame(IntPtr hwnd,int width,int height,bool startup,out long ticks,out int step);
     [DllImport("user32")] static extern int GetDpiForWindow(IntPtr hwnd);
     [DllImport("user32")] static extern uint MapVirtualKeyW(uint key,uint mode);
     [DllImport("winmm")] static extern uint timeBeginPeriod(uint period);
@@ -27,13 +28,13 @@ internal sealed partial class Performance {
                 Run(i,true,samples);
                 results.Flush();
             }
+            File.WriteAllText("display.txt",String.Format("{0}x{1}@{2}Hz {3}dpi {4}x{5}px/cell",
+                width,height,hz,dpi,cellWidth,cellHeight));
+            foreach (var kind in new[]{"ASCII","Japanese"}) Scroll(kind);
         } finally {
             if (timer) timeEndPeriod(1);
             EndCapture();
         }
-        File.WriteAllText("display.txt",String.Format("{0}x{1}@{2}Hz {3}dpi {4}x{5}px/cell",
-            width,height,hz,dpi,cellWidth,cellHeight));
-        foreach (var kind in new[]{"ASCII","Japanese"}) Scroll(kind);
     }
 
     int dpi;
@@ -50,7 +51,7 @@ internal sealed partial class Performance {
         int height = startup ? 18*dpi/96 : cellHeight;
         while (Stopwatch.GetTimestamp()-start < 3*Stopwatch.Frequency) {
             long ticks;
-            Marshal.ThrowExceptionForHR(NextFrame(grid,width,height,startup,out ticks));
+            Marshal.ThrowExceptionForHR(NextFrame(grid,width,height,startup,out ticks,IntPtr.Zero));
             if (ticks > start) return ticks;
         }
         throw new TimeoutException("No visible marker at column "+cells+
@@ -68,6 +69,83 @@ internal sealed partial class Performance {
     }
     long KeyDown(char c) { return PostKey(c,true); }
     void KeyUp(char c) { PostKey(c,false); }
+
+    [DllImport("user32",SetLastError=true)] static extern IntPtr SendMessageTimeoutW(
+        IntPtr hwnd,uint msg,IntPtr key,IntPtr bits,uint flags,uint timeout,out IntPtr result);
+
+    void EditBurst(Process process,int round,string expected) {
+        // Check the full line after 50 edits, ignoring intermediate paints.
+        long start = Stopwatch.GetTimestamp();
+        for (int i=0; i<5; i++) {
+            // Serialize dispatch only. Never wait for a redraw between edits.
+            foreach (char c in "bcdefg\b\b\b\b") {
+                IntPtr result;
+                if (SendMessageTimeoutW(grid,c=='\b' ? 0x100u : 0x102u,(IntPtr)c,(IntPtr)1,
+                    2,TimeoutMs,out result)==IntPtr.Zero) throw new Win32Exception();
+            }
+        }
+        KeyDown('z');
+        KeyUp('z');
+        Record(round,true,"EditBurst",start,WaitForLine(process,true,expected+"bcbcbcbcbcz",true));
+    }
+
+    void Resources(Process process,string name,long start,TimeSpan cpu) {
+        process.Refresh();
+        double used = (process.TotalProcessorTime-cpu).TotalSeconds;
+        double elapsed = (Stopwatch.GetTimestamp()-start)/(double)Stopwatch.Frequency;
+        WriteSample(1,true,name+"Cpu",100*used/elapsed,"%core");
+        WriteSample(1,true,name+"Private",process.PrivateMemorySize64/1048576.0,"MiB");
+    }
+
+    int ReadStep(out long ticks) {
+        int step;
+        Marshal.ThrowExceptionForHR(ScrollFrame(grid,cellWidth,cellHeight,false,out ticks,out step));
+        return ticks==0 ? -1 : step;
+    }
+
+    System.Threading.Tasks.Task PacedScroll(Process process,string kind) {
+        // Drain intermediate paint notifications independently of desktop capture.
+        var drain = process.StandardOutput.ReadToEndAsync();
+        long start = Send(true,'f'), ticks;
+        while (ReadStep(out ticks)!=0 || ticks<=start) {
+            if (Stopwatch.GetTimestamp()-start>3*Stopwatch.Frequency)
+                throw new TimeoutException("Missing scroll marker: "+kind);
+        }
+        Thread.Sleep(350);
+        start = Stopwatch.GetTimestamp();
+        var cpu = process.TotalProcessorTime;
+        Thread.Sleep(1500);
+        Resources(process,"Idle"+kind,start,cpu);
+
+        const int count = 120;
+        long previous = 0;
+        int last = 0, seen = 0;
+        cpu = process.TotalProcessorTime;
+        start = Stopwatch.GetTimestamp();
+        var sender = System.Threading.Tasks.Task.Run(() => {
+            for (int i=0; i<count; i++) {
+                long target = start+i*Stopwatch.Frequency/60;
+                while (Stopwatch.GetTimestamp()<target) Thread.Sleep(1);
+                Send(true,'s');
+            }
+        });
+        try {
+            while (last<count) {
+                int step = ReadStep(out ticks);
+                if (Stopwatch.GetTimestamp()-start>6*Stopwatch.Frequency)
+                    throw new TimeoutException("Paced scroll "+kind+" stopped at "+last);
+                if (step<=last || ticks<=start) continue;
+                if (step>count) throw new IOException("Invalid scroll marker.");
+                if (previous!=0) Record(step,true,"FrameGap"+kind,previous,ticks);
+                previous = ticks;
+                last = step;
+                seen++;
+            }
+        } finally { sender.GetAwaiter().GetResult(); }
+        Resources(process,"Scroll"+kind,start,cpu);
+        WriteSample(1,true,"Missed"+kind,100.0*(count-seen)/count,"%");
+        return drain;
+    }
 
     // Feed the next scroll only after the preceding top line was painted.
     // Use the in-process completion timestamp, so the monitor cannot cap throughput.
@@ -87,9 +165,11 @@ internal sealed partial class Performance {
                     long end = WaitForLine(process,true,"SCROLL"+(1+step*3).ToString("D6"));
                     Record(step-warmup,true,"Scroll"+kind,start,end);
                 }
+                var drain = PacedScroll(process,kind);
                 Send(true,'q');
                 if (!process.WaitForExit(TimeoutMs) || process.ExitCode != 0)
                     throw new IOException("Scroll test failed to exit.");
+                drain.GetAwaiter().GetResult();
             } finally {
                 if (!process.HasExited) {
                     process.Kill();

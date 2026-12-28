@@ -20,6 +20,7 @@ namespace Madobe {
             Application.SetCompatibleTextRenderingDefault(false);
             string scroll = Environment.GetEnvironmentVariable("MADOBE_TEST_SCROLL");
             var window = new EditorWindow(args,scroll == null ? "settings.json" : scroll+".json");
+            window.numbered = scroll != null && scroll.StartsWith("file-");
             if (!window.ShowWithoutActivation) {
                 window.TopMost = true;
                 // The desktop can show the GDI frame before the paint callback
@@ -39,12 +40,18 @@ namespace Madobe {
             get { return Environment.GetEnvironmentVariable("MADOBE_TEST_DESKTOP") == null; }
         }
 
+        bool numbered;
         string reported;
         void ObservePaint(object sender,PaintEventArgs e) {
             if (e.ClipRectangle.Top >= grid.CellSize.Height) return;
             // Paint fires before drawing. Snapshot this frame's text now, but
             // timestamp after WM_PAINT returns and the initial cloak is removed.
             string line = grid.FirstLine();
+            if (numbered) {
+                int top;
+                if (line.Length<6 || !Int32.TryParse(line.Substring(0,6),out top)) return;
+                line = "SCROLL"+top.ToString("D6");
+            }
             bool scroll = line.StartsWith("SCROLL",StringComparison.Ordinal);
             if (scroll && line.Length >= 12) line = line.Substring(0,12);
             if (line == reported || (!scroll && !line.StartsWith("READY",StringComparison.Ordinal))) return;

@@ -57,8 +57,8 @@ internal sealed partial class Performance {
         return ticks;
     }
 
-    long WaitForLine(Process process,bool gui,string expected) {
-        if (gui) {
+    long WaitForLine(Process process,bool gui,string expected,bool editing=false) {
+        while (gui) {
             var pending = process.StandardOutput.ReadLineAsync();
             if (!pending.Wait(TimeoutMs)) throw new TimeoutException("Madobe: "+expected);
             string line = pending.Result;
@@ -74,6 +74,7 @@ internal sealed partial class Performance {
             columns = width;
             rows = height;
             if (expected == null) expected = Marker; // first warm-up discovers the grid size
+            if (editing && !actual.EndsWith("z",StringComparison.Ordinal)) continue;
             if (actual != expected) throw new IOException("Madobe: "+actual+" instead of "+expected);
             return Int64.Parse(fields[0]);
         }
@@ -92,8 +93,12 @@ internal sealed partial class Performance {
 
     void Record(int round,bool gui,string metric,long start,long end) {
         if (end <= start) throw new IOException("Unexpected timestamp for "+metric);
-        if (round > 0) results.WriteLine("{0},{1},{2},{3:F6},{4},{5}",round,gui ? "Madobe" : "Console",
-            metric,1000.0*(end-start)/Stopwatch.Frequency,columns,rows);
+        if (round > 0) WriteSample(round,gui,metric,1000.0*(end-start)/Stopwatch.Frequency,"ms");
+    }
+
+    void WriteSample(int round,bool gui,string metric,double value,string unit) {
+        results.WriteLine("{0},{1},{2},{3},{4},{5},{6:F6},{7}",round,gui ? "Madobe" : "Console",
+            metric,unit=="ms" ? value.ToString("F6") : "",columns,rows,value,unit);
     }
 
     void Run(int round,bool gui,int samples) {
@@ -115,13 +120,14 @@ internal sealed partial class Performance {
                 if (desktop) end = visible;
                 Record(round,gui,"Startup",start,end);
                 string expected = Marker;
-                if (expected.Length+1+3*samples >= columns)
+                if (expected.Length+1+3*samples+(desktop ? 14 : 0) >= columns)
                     throw new IOException("Input would wrap. Reduce -Samples for this grid size.");
                 // Keep first-key costs separate from steady-state typing.
                 Thread.Sleep(desktop ? 320 : 100);
                 int cells = expected.Length;
                 var jitter = new Random(334+round);
-                string keys = "x"+new string('a',samples)+new string('あ',samples);
+                string ascii = new string('a',samples), japanese = new string('あ',samples);
+                string keys = "x"+(round%2 == 1 ? ascii+japanese : japanese+ascii);
                 foreach (char c in keys) {
                     expected += c;
                     if (desktop) Thread.Sleep(jitter.Next(37,59));
@@ -135,6 +141,7 @@ internal sealed partial class Performance {
                     Record(round,gui,c == 'x' ? "FirstKey" : c == 'a' ? "ASCII" : "Japanese",start,end);
                     if (!desktop) Thread.Sleep(30);
                 }
+                if (desktop) EditBurst(process,round,expected);
                 start = desktop ? KeyDown('q') : Send(gui,'q');
                 if (!process.WaitForExit(TimeoutMs)) throw new TimeoutException("Exit");
                 end = Stopwatch.GetTimestamp();
@@ -154,7 +161,11 @@ internal sealed partial class Performance {
         try {
             int rounds = Int32.Parse(args[0]), samples = Int32.Parse(args[1]);
             using (var results = new StreamWriter("samples.csv")) {
-                results.WriteLine("Round,Target,Metric,Milliseconds,Columns,Rows");
+                if (args.Length > 2 && args[2] == "workloads") {
+                    new Performance(results).RunWorkloads(rounds);
+                    return 0;
+                }
+                results.WriteLine("Round,Target,Metric,Milliseconds,Columns,Rows,Value,Unit");
                 var benchmark = new Performance(results);
                 if (args.Length > 2 && args[2] == "desktop") {
                     benchmark.RunDesktop(rounds,samples);
