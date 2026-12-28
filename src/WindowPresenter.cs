@@ -6,7 +6,7 @@ using System.Windows.Forms;
 namespace Madobe {
     // Keep the last frame in a top-down DIB. GDI draws both text and overlays,
     // so either presentation path can use the same damaged rectangles.
-    internal sealed class WindowPresenter : IDisposable {
+    internal sealed partial class WindowPresenter : IDisposable {
         [StructLayout(LayoutKind.Sequential)]
         struct Rect { public int Left, Top, Right, Bottom; }
         [StructLayout(LayoutKind.Sequential)]
@@ -49,6 +49,13 @@ namespace Madobe {
         readonly int[] regionData = new int[HeaderInts+RectInts*MaxAreas];
         Size size;
         bool unavailable, painting, resetPending;
+        Graphics frameGraphics;
+        object frameIdentity;
+
+        // A print or DrawToBitmap can use the same grid without drawing into our DIB.
+        internal object FrameFor(Graphics target) {
+            return target == frameGraphics ? frameIdentity : null;
+        }
 
         public void EnableFlip() { useFlip = true; }
 
@@ -87,6 +94,7 @@ namespace Madobe {
             if (dib == IntPtr.Zero) return false;
             previousBitmap = SelectObject(frameDC,dib);
             if (previousBitmap == IntPtr.Zero) return false;
+            frameIdentity = new object();
             size = next;
             return true;
         }
@@ -128,6 +136,7 @@ namespace Madobe {
                         count = 1;
                     }
                     using (var g = Graphics.FromHdc(frameDC)) {
+                        frameGraphics = g;
                         for (int i=0; i<count; i++) {
                             var area = areas[i];
                             using (var e = new PaintEventArgs(g,area)) {
@@ -147,6 +156,7 @@ namespace Madobe {
                     ok = ok && GdiFlush();
                 }
             } finally {
+                frameGraphics = null;
                 EndPaint(hwnd,ref paint);
                 painting = false;
                 if (resetPending) Dispose();

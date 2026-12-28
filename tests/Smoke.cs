@@ -12,6 +12,37 @@ using System.Windows.Forms;
 
 [assembly: System.Reflection.AssemblyFileVersion("2.9.9.0")]
 namespace Madobe {
+    internal sealed partial class WindowPresenter {
+        internal int[] ReadFrame(Size expected) {
+            if (bits == IntPtr.Zero || size != expected || !GdiFlush()) throw new Exception("Missing retained grid frame");
+            int[] pixels = new int[size.Width*size.Height];
+            Marshal.Copy(bits,pixels,0,pixels.Length);
+            return pixels;
+        }
+    }
+
+    internal sealed partial class EditorGrid {
+        internal void CheckFrame(string name) {
+            Update();
+            var actual = presenter.ReadFrame(ClientSize);
+            paintedRows.Clear();
+            Refresh();
+            var expected = presenter.ReadFrame(ClientSize);
+            for (int i=0; i<actual.Length; i++)
+                if (((actual[i]^expected[i]) & 0xffffff) != 0)
+                    throw new Exception(name+" differs from a fresh paint at "+i%Width+","+i/Width);
+            Console.WriteLine("PASS "+name);
+        }
+
+        internal void ShowTestCandidates(byte[] data) {
+            candidateData = data;
+            pageRows = 0;
+            LayoutPage();
+            if (page == null || !Focused || measuredCount == 0) throw new Exception("Missing inline IME overlay");
+            Invalidate();
+        }
+    }
+
     internal static class Smoke {
         static void Check(bool ok,string name) {
             if (!ok) throw new Exception(name);
@@ -934,6 +965,7 @@ namespace Madobe {
                 MouseSideButtons(n,grid,batches);
                 WheelScrolling(n,grid,batches);
                 WindowWidth(n,grid,batches);
+                RetainedScrolling(n);
                 using (var exited = new ManualResetEventSlim()) {
                     n.Stopped += reason => exited.Set();
                     n.Notify("nvim_command","qa!");
@@ -1196,6 +1228,7 @@ namespace Madobe {
             int duplicate = Convert.ToInt32(Eval(n,"vim.cmd('vsp'); return vim.api.nvim_get_current_win()"));
             PumpUntil(() => BarFor(grid,duplicate) != null && BarFor(grid,duplicate).NeedsScroll,"show both scrollbars on the first :vsp");
             var other = BarFor(grid,duplicate);
+            grid.CheckFrame("match a fresh paint with two visible split scrollbars");
             Check(right.Bounds.Height == railHeight && other.Bounds.Height == railHeight &&
                 right.ThumbBounds.Height == thumbHeight && other.ThumbBounds.Height == thumbHeight,
                 String.Format("keep rail/thumb heights on :vsp: before {0}/{1}, original {2}/{3}, new {4}/{5} px",
@@ -1207,6 +1240,7 @@ namespace Madobe {
             SetFocus(grid.Handle);
             DragScrollBar(right,true);
             PumpUntil(() => Convert.ToInt32(Eval(n,"return vim.fn.line('w$')")) == 400,"drag vertically to the last line");
+            grid.CheckFrame("match a fresh paint after dragging the scrollbar to the end");
             Check(grid.Focused,"preserve editor keyboard focus during scrollbar drags");
             var original = right;
             int split = Convert.ToInt32(Eval(n,@"vim.g.scroll_original=vim.api.nvim_get_current_win()
@@ -2133,6 +2167,63 @@ namespace Madobe {
 
         static void GridEvent(EditorGrid grid,string name,params object[] args) {
             grid.Redraw(new object[]{new object[]{name,args}});
+        }
+        static void RetainedScrolling(Nvim n) {
+            using (var form = new Form { ShowInTaskbar=false, Opacity=0 })
+            using (var grid = new EditorGrid { Engine=n }) {
+                form.Controls.Add(grid);
+                form.Show();
+                SetFocus(grid.Handle);
+                const int width=30, height=16;
+                grid.Size = form.ClientSize = new Size(width*grid.CellSize.Width+2,height*grid.CellSize.Height);
+                GridEvent(grid,"grid_resize",1,width,height);
+                GridEvent(grid,"mode_change","insert",0);
+                GridEvent(grid,"grid_cursor_goto",1,4,2);
+                Action<int,int> line = (r,id) => {
+                    string s = (id.ToString("D3")+" => left   |  right "+id.ToString("D2")).PadRight(width);
+                    GridEvent(grid,"grid_line",1,r,0,Array.ConvertAll(s.ToCharArray(),c=>new object[]{c.ToString(),0}));
+                    GridEvent(grid,"grid_line",1,r,25,new object[]{new object[]{"語",0},new object[]{""}});
+                };
+                for (int r=0; r<height; r++) line(r,r);
+                GridEvent(grid,"flush");
+                grid.Refresh();
+                Action<int,int,int,int,int,string> scroll = (top,bottom,left,right,dy,name) => {
+                    GridEvent(grid,"grid_scroll",1,top,bottom,left,right,dy,0);
+                    GridEvent(grid,"flush");
+                    grid.CheckFrame(name);
+                };
+                scroll(0,height,0,width,3,"move the retained rows up without copying the old cursor");
+                scroll(0,height,0,width,-2,"move overlapping rows down with Japanese text");
+                for (int r=0; r<height; r++) line(r,r);
+                GridEvent(grid,"flush");
+                grid.Update();
+                for (int r=0; r<height; r++) line(r,(r+height-3)%height);
+                GridEvent(grid,"flush");
+                grid.CheckFrame("infer a reverse scroll from grid_line events without a scroll hint");
+                GridEvent(grid,"grid_line",1,6,1,new object[]{new object[]{"X",0}});
+                GridEvent(grid,"flush");
+                grid.Update();
+                GridEvent(grid,"grid_cursor_goto",1,5,3);
+                scroll(0,height,0,width,1,"scroll after a partial edit and cursor move");
+                scroll(0,8,0,width,-1,"keep the lower pane intact during a horizontal split scroll");
+                scroll(0,height,0,13,2,"keep the separator and right pane intact during a vertical split scroll");
+                scroll(0,height,14,width,-1,"scroll only the right pane");
+                SendMessage(grid.Handle,0x10d,IntPtr.Zero,IntPtr.Zero);
+                grid.SetPreedit("日本語変換");
+                WaitForPreedit(grid,"日本語変換");
+                grid.Refresh();
+                scroll(0,height,0,width,2,"keep the IME preedit anchored during scroll");
+                grid.ShowTestCandidates(CandidateData(new[]{"変換","返還","変換中"},1,0,3));
+                grid.Update();
+                scroll(0,height,0,width,-2,"keep inline IME candidates in place during reverse scroll");
+                SendMessage(grid.Handle,0x10e,IntPtr.Zero,IntPtr.Zero);
+                scroll(0,height,0,width,1,"remove the IME overlay without moving its pixels");
+                grid.Height += 1; // Same row cache geometry, different DIB.
+                scroll(0,height,0,width,-1,"initialize the replacement frame after a resize");
+                grid.EnableFlipPresentation();
+                grid.Refresh();
+                scroll(0,height,0,width,2,"move retained rows after enabling flip presentation");
+            }
         }
         static void JapaneseRowPixels() {
             using (var grid = new EditorGrid())

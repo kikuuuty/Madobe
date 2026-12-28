@@ -256,6 +256,7 @@ namespace Madobe {
                 case "grid_scroll":
                     int top = I(p[1]), bot = I(p[2]), left = I(p[3]), right = I(p[4]), dy = I(p[5]), dx = I(p[6]);
                     bool wholeRows = left == 0 && right == cells.GetLength(1) && dx == 0;
+                    paintedRows.ScrollHint = wholeRows ? dy : 0;
                     for (int ri=top; ri<bot; ri++) {
                         int r = dy < 0 ? bot-1-(ri-top) : ri;
                         int source = r+dy;
@@ -477,6 +478,7 @@ namespace Madobe {
             int first = clip.Top/ch;
             int last = Math.Min(cells.GetLength(0),(clip.Bottom-1)/ch+1);
             if (last-first <= 1 || !paintedRows.Paint(this,g,clip,first,last)) {
+                paintedRows.Forget(first,last);
                 base.OnPaintBackground(e);
                 for (int r=first; r<last; r++) PaintRow(g,r,r*ch,clip.Left,false,clipRight:clip.Right);
             } else if (clip.Bottom > last*ch) {
